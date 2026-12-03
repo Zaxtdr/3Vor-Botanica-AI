@@ -9,7 +9,11 @@ import {
   text,
   timestamp,
 } from 'drizzle-orm/pg-core';
-import type { PlantCareProfile } from '../types/botanica.ts';
+import type {
+  PlantCareProfile,
+  ScanCareGuide,
+  ScanCommonDisease,
+} from '../types/botanica.ts';
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
@@ -126,6 +130,24 @@ export const aiChatMessages = pgTable('ai_chat_messages', {
   role: text('role').notNull(),
   content: text('content').notNull(),
   createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const speciesCache = pgTable('species_cache', {
+  id: serial('id').primaryKey(),
+  scientificName: text('scientific_name').notNull().unique(),
+  displayScientificName: text('display_scientific_name'),
+  familyName: text('family_name'),
+  thaiName: text('thai_name').notNull(),
+  commonNameEn: text('common_name_en'),
+  summaryTh: text('summary_th'),
+  careGuide: jsonb('care_guide').$type<ScanCareGuide>().notNull(),
+  diseases: jsonb('diseases').$type<ScanCommonDisease[]>().notNull().default([]),
+  fertilizer: text('fertilizer').notNull(),
+  imageUrls: jsonb('image_urls').$type<string[]>().notNull().default([]),
+  source: text('source').notNull().default('plantnet'),
+  hitCount: integer('hit_count').notNull().default(1),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
 });
 
 // Drizzle Relations

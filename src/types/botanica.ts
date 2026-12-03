@@ -207,6 +207,12 @@ export interface ScanCommonDisease {
   preventionAndCureTh: string;
 }
 
+export type ScanRecognitionSource =
+  | 'image_cache'
+  | 'plantnet_cache'
+  | 'plantnet_ai_fill'
+  | 'gemini_vision';
+
 export interface VisionScanResult {
   scanId: number;
   mode: ScanMode;
@@ -223,6 +229,9 @@ export interface VisionScanResult {
     preventionTh: string;
   };
   matchedPlant: PlantRecord | null;
+  recognitionSource?: ScanRecognitionSource;
+  cacheHit?: boolean;
+  imageUrls?: string[];
 }
 
 export interface ScanHistorySummary {

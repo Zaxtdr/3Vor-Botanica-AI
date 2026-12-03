@@ -112,6 +112,125 @@ export async function analyzePlantImage(params: {
   throw parseFriendlyGeminiError(lastError);
 }
 
+export interface GeneratedMissingSpeciesProfile {
+  thaiName: string;
+  commonNameEn: string | null;
+  summaryTh: string;
+  keyTraitsTh: string;
+  careSummaryTh: string;
+  careGuide: ScanCareGuide;
+  fertilizer: string;
+  commonDiseases: ScanCommonDisease[];
+}
+
+export async function generateMissingSpeciesThaiProfile(params: {
+  scientificName: string;
+  familyName?: string | null;
+  commonNames?: string[];
+  note?: string;
+}): Promise<GeneratedMissingSpeciesProfile> {
+  const ai = getGeminiClient();
+  const { Type } = await import('@google/genai');
+
+  const schema = {
+    type: Type.OBJECT,
+    properties: {
+      thaiName: { type: Type.STRING, description: 'ชื่อสามัญภาษาไทยที่นิยมใช้ในไทย หรือคำทับศัพท์ที่สละสลวย' },
+      commonNameEn: { type: Type.STRING, description: 'ชื่อสามัญภาษาอังกฤษหลัก' },
+      summaryTh: { type: Type.STRING, description: 'สรุปจุดเด่นและความน่าสนใจของพืช 1-2 ประโยคเป็นภาษาไทย' },
+      keyTraitsTh: { type: Type.STRING, description: 'ลักษณะเด่นของใบ ดอก หรือทรงพุ่ม 1 ประโยค' },
+      careSummaryTh: { type: Type.STRING, description: 'สรุปการดูแลสั้นๆ 1 ประโยค' },
+      fertilizer: { type: Type.STRING, description: 'คำแนะนำสูตรปุ๋ยและความถี่ในการให้ปุ๋ย' },
+      careGuide: {
+        type: Type.OBJECT,
+        properties: {
+          lightTh: { type: Type.STRING },
+          wateringTh: { type: Type.STRING },
+          humidityTh: { type: Type.STRING },
+          soilMixTh: { type: Type.STRING },
+          fertilizerTh: { type: Type.STRING },
+          propagationTh: { type: Type.STRING },
+          thaiClimateTipTh: { type: Type.STRING },
+        },
+        required: [
+          'lightTh',
+          'wateringTh',
+          'humidityTh',
+          'soilMixTh',
+          'fertilizerTh',
+          'propagationTh',
+          'thaiClimateTipTh',
+        ],
+      },
+      commonDiseases: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            diseaseNameTh: { type: Type.STRING },
+            category: { type: Type.STRING },
+            symptomsTh: { type: Type.ARRAY, items: { type: Type.STRING } },
+            preventionAndCureTh: { type: Type.STRING },
+          },
+          required: ['diseaseNameTh', 'category', 'symptomsTh', 'preventionAndCureTh'],
+        },
+      },
+    },
+    required: [
+      'thaiName',
+      'summaryTh',
+      'keyTraitsTh',
+      'careSummaryTh',
+      'fertilizer',
+      'careGuide',
+      'commonDiseases',
+    ],
+  };
+
+  const hintEn =
+    params.commonNames && params.commonNames.length > 0
+      ? `ชื่อภาษาอังกฤษที่พบ: ${params.commonNames.slice(0, 4).join(', ')}`
+      : '';
+  const hintFamily = params.familyName ? `วงศ์: ${params.familyName}` : '';
+  const userNote = params.note ? `บริบทเพิ่มเติม: ${params.note}` : '';
+
+  const prompt = `สร้างข้อมูลพฤกษศาสตร์และคู่มือเลี้ยงดูสำหรับสภาพอากาศประเทศไทย (ตอบเป็นภาษาไทยทั้งหมดที่อ่านง่ายสำหรับคนรักต้นไม้):
+ชื่อวิทยาศาสตร์: ${params.scientificName}
+${hintFamily}
+${hintEn}
+${userNote}
+ต้องระบุ: ชื่อไทย, สรุปสั้นๆ, คู่มือการดูแลครบ (แสง, น้ำ, ความชื้น, วัสดุปลูก, ปุ๋ย, ขยายพันธุ์, เคล็ดลับอากาศไทย), และโรค/แมลงที่พบบ่อย 2-3 รายการ`;
+
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          systemInstruction:
+            'คุณคือนักพฤกษศาสตร์ไทย ผู้เชี่ยวชาญการแปลและสรุปคู่มือดูแลไม้ประดับให้อ่านง่ายและใช้ได้จริงในภูมิอากาศประเทศไทย',
+          responseMimeType: 'application/json',
+          responseSchema: schema,
+        },
+      });
+      const rawText = (response.text ?? '').trim();
+      if (!rawText) throw new Error('AI returned an empty missing-data response.');
+      return JSON.parse(rawText) as GeneratedMissingSpeciesProfile;
+    } catch (err: unknown) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isTransient = msg.includes('503') || msg.includes('UNAVAILABLE');
+      if (!isTransient || attempt === 2) {
+        throw parseFriendlyGeminiError(err);
+      }
+      await sleep(900 * (attempt + 1));
+    }
+  }
+
+  throw parseFriendlyGeminiError(lastError);
+}
+
 export async function streamCareAssistant(params: {
   plantContext?: string;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;

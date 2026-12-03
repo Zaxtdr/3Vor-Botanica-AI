@@ -15,13 +15,14 @@ import {
   userGardens,
 } from './src/db/schema.ts';
 import { ensurePlantsSeeded } from './src/db/seed.ts';
-import { analyzePlantImage, streamCareAssistant } from './src/lib/gemini.ts';
+import { streamCareAssistant } from './src/lib/gemini.ts';
 import { optionalAuth, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import {
   getUnifiedTaxonDetail,
   searchUnifiedEncyclopedia,
 } from './src/services/encyclopedia.service.ts';
 import {
+  ensureSpeciesCacheWarmed,
   getRecentUserScans,
   runPlantVisionScan,
 } from './src/services/plantScanner.service.ts';
@@ -36,8 +37,8 @@ app.use(express.json({ limit: '6mb' }));
 
 // Simple in-memory rate limit tracker for guests on AI endpoints
 const guestScanRateMap = new Map<string, { count: number; resetAt: number }>();
-const GUEST_DAILY_LIMIT = 5;
-const MEMBER_DAILY_LIMIT = 25;
+const GUEST_DAILY_LIMIT = 25;
+const MEMBER_DAILY_LIMIT = 100;
 
 function addDaysIso(days: number): string {
   const date = new Date();
@@ -228,7 +229,7 @@ app.get('/api/v1/encyclopedia/taxon', async (req, res) => {
 
 // AI Vision: Identify or diagnose plant
 const identifySchema = z.object({
-  imageBase64: z.string().min(20),
+  imageBase64: z.string().min(20).max(5_500_000),
   mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
   mode: z.enum(['identify', 'diagnose']).default('identify'),
   note: z.string().max(400).optional(),
@@ -807,6 +808,9 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`3Vor Botanica AI server listening on http://localhost:${PORT}`);
+    ensureSpeciesCacheWarmed().catch((err) => {
+      console.warn('Background species_cache warmup failed:', err);
+    });
   });
 }
 

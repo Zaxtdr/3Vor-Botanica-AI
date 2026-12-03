@@ -90,7 +90,7 @@ export function ScanView({
     <div className="space-y-8">
       <div className="border-b border-[#E4DDD0] pb-6">
         <p className="text-xs text-[#6B655B]">
-          ระบบวิเคราะห์ภาพพฤกษศาสตร์ด้วย Gemini Vision AI
+          ระบบจำแนกพันธุ์ไม้ด้วย PlantNet · แคชข้อมูลพันธุ์ไม้ · วินิจฉัยโรคด้วย Gemini AI
         </p>
         <h1 className="mt-1 font-serif text-3xl font-semibold text-[#1C1917]">
           AI Plant Scanner
@@ -171,7 +171,7 @@ export function ScanView({
             className="w-full rounded-md bg-[#14532D] px-5 py-3 text-sm font-medium text-white hover:bg-[#114224] disabled:cursor-not-allowed disabled:opacity-50 transition-colors cursor-pointer"
           >
             {analyzing
-              ? 'กำลังวิเคราะห์ภาพด้วย Gemini Vision...'
+              ? 'กำลังวิเคราะห์ภาพและตรวจสอบฐานข้อมูล...'
               : mode === 'diagnose'
                 ? 'วิเคราะห์ชนิดและวินิจฉัยโรคพืช'
                 : 'วิเคราะห์ชนิดพืชและวิธีดูแล'}
@@ -210,10 +210,18 @@ export function ScanView({
           {result && !analyzing && (
             <div className="space-y-6 rounded-lg border border-[#E4DDD0] bg-white p-6">
               <div className="space-y-2 border-b border-[#E4DDD0] pb-4">
-                <div className="flex items-center justify-between text-xs font-mono text-[#6B655B]">
-                  <span>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B655B]">
+                  <span className="font-mono">
                     SCAN #{result.scanId} ·{' '}
                     {result.mode === 'diagnose' ? 'DIAGNOSIS' : 'IDENTIFICATION'}
+                    {result.recognitionSource === 'image_cache' ||
+                    result.recognitionSource === 'plantnet_cache'
+                      ? ' · ฐานข้อมูลพันธุ์ไม้'
+                      : result.recognitionSource === 'plantnet_ai_fill'
+                        ? ' · PLANTNET + AI'
+                        : result.recognitionSource === 'gemini_vision'
+                          ? ' · GEMINI VISION'
+                          : ''}
                   </span>
                   {!result.isPlantDetected && (
                     <span className="text-[#9A3412]">ไม่พบลักษณะพืชชัดเจนในภาพ</span>
