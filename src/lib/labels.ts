@@ -32,7 +32,8 @@ export const WATER_LABELS: Record<WaterNeed | 'all', string> = {
   high: 'ชอบความชื้นสูง',
 };
 
-export const DIFFICULTY_LABELS: Record<DifficultyLevel, string> = {
+export const DIFFICULTY_LABELS: Record<DifficultyLevel | 'all', string> = {
+  all: 'ทุกระดับการดูแล',
   easy: 'เลี้ยงง่าย',
   moderate: 'ปานกลาง',
   expert: 'ต้องดูแลพิเศษ',

@@ -1,5 +1,6 @@
 import { apiRequest } from '../../../lib/api';
 import type {
+  DifficultyLevel,
   EncyclopediaSearchResponse,
   EncyclopediaTaxonDetail,
   LightLevel,
@@ -13,8 +14,12 @@ export interface EncyclopediaSearchFilters {
   category?: PlantCategory | 'all';
   light?: LightLevel | 'all';
   water?: WaterNeed | 'all';
+  difficulty?: DifficultyLevel | 'all';
   petSafe?: boolean;
+  thaiMarketOnly?: boolean;
   source?: 'all' | 'local' | 'external';
+  limit?: number;
+  offset?: number;
 }
 
 export async function searchPlantsEncyclopedia(
@@ -25,8 +30,14 @@ export async function searchPlantsEncyclopedia(
   if (filters.category && filters.category !== 'all') params.set('category', filters.category);
   if (filters.light && filters.light !== 'all') params.set('light', filters.light);
   if (filters.water && filters.water !== 'all') params.set('water', filters.water);
+  if (filters.difficulty && filters.difficulty !== 'all') params.set('difficulty', filters.difficulty);
   if (filters.petSafe) params.set('petSafe', 'true');
+  if (filters.thaiMarketOnly) params.set('thaiMarketOnly', 'true');
   if (filters.source) params.set('source', filters.source);
+  if (filters.limit) params.set('limit', String(filters.limit));
+  if (typeof filters.offset === 'number' && filters.offset > 0) {
+    params.set('offset', String(filters.offset));
+  }
 
   return apiRequest<EncyclopediaSearchResponse>(
     `/api/v1/encyclopedia/search?${params.toString()}`

@@ -41,7 +41,12 @@ export interface PlantRecord {
   accessionCode: string;
   commonNameTh: string;
   commonNameEn: string | null;
+  tradeName?: string | null;
   otherNamesTh: string[];
+  marketNames?: string[];
+  nurseryNames?: string[];
+  aliases?: string[];
+  synonyms?: string[];
   scientificName: string;
   familyName: string;
   category: PlantCategory;
@@ -49,6 +54,8 @@ export interface PlantRecord {
   lightLevel: LightLevel;
   waterNeed: WaterNeed;
   petSafe: boolean;
+  isThaiMarket?: boolean;
+  thaiMarketRank?: number;
   descriptionTh: string;
   careProfile: PlantCareProfile;
   toxicityNote: string | null;
@@ -56,6 +63,9 @@ export interface PlantRecord {
   galleryUrls?: Array<{ url: string; source: string; attribution?: string }>;
   gbifKey?: number | null;
   inatId?: number | null;
+  sourceName?: string;
+  sourceUrl?: string;
+  sourceId?: string;
   issues?: PlantIssue[];
 }
 
@@ -105,6 +115,11 @@ export interface EncyclopediaSearchItem {
   accessionCode: string;
   commonNameTh: string;
   commonNameEn: string | null;
+  tradeName?: string | null;
+  marketNames?: string[];
+  nurseryNames?: string[];
+  aliases?: string[];
+  synonyms?: string[];
   scientificName: string;
   canonicalName: string;
   familyName: string;
@@ -117,13 +132,19 @@ export interface EncyclopediaSearchItem {
   waterNeed: WaterNeed;
   difficultyLevel: DifficultyLevel;
   petSafe: boolean;
+  isThaiMarket?: boolean;
   sources: EncyclopediaSource[];
+  sourceName?: string;
+  sourceUrl?: string;
+  sourceId?: string;
   observationsCount?: number;
   localPlant: PlantRecord | null;
 }
 
 export interface EncyclopediaSearchResponse {
   items: EncyclopediaSearchItem[];
+  totalCount: number;
+  hasMore: boolean;
   sourceCounts: {
     local: number;
     inaturalist: number;
@@ -135,7 +156,12 @@ export interface EncyclopediaTaxonDetail {
   id: string;
   commonNameTh: string;
   commonNameEn: string | null;
+  tradeName?: string | null;
   thaiNames: string[];
+  marketNames?: string[];
+  nurseryNames?: string[];
+  aliases?: string[];
+  synonyms?: string[];
   scientificName: string;
   canonicalName: string;
   authorship: string | null;
@@ -143,6 +169,9 @@ export interface EncyclopediaTaxonDetail {
   rank: string;
   summaryTh: string;
   sources: EncyclopediaSource[];
+  sourceName?: string;
+  sourceUrl?: string;
+  sourceId?: string;
   gallery: Array<{
     url: string;
     source: EncyclopediaSource;

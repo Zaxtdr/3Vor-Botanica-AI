@@ -53,6 +53,26 @@ export function PlantDetailDrawer({
   const pestIssues = allIssues.filter((i) => i.category === 'pest');
   const diseaseIssues = allIssues.filter((i) => i.category !== 'pest');
 
+  const displayMarketAndNursery = Array.from(
+    new Set([
+      ...(detail?.marketNames || local?.marketNames || []),
+      ...(detail?.nurseryNames || local?.nurseryNames || []),
+    ])
+  ).filter((name) => name && name !== detail?.commonNameTh);
+
+  const displayAliases = Array.from(
+    new Set([
+      ...(detail?.thaiNames || []),
+      ...(local?.otherNamesTh || []),
+      ...(detail?.aliases || []),
+    ])
+  ).filter(
+    (name) =>
+      name &&
+      name !== detail?.commonNameTh &&
+      !displayMarketAndNursery.includes(name)
+  );
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C1917]/45 p-4 backdrop-blur-[2px]"
@@ -68,8 +88,11 @@ export function PlantDetailDrawer({
               {loading ? 'กำลังจัดเตรียมคู่มือการดูแลภาษาไทย...' : detail?.commonNameTh}
             </p>
             {!loading && detail && (
-              <p className="truncate font-serif text-xs italic text-[#6B655B]">
-                {detail.canonicalName}
+              <p className="truncate text-xs text-[#6B655B]">
+                {detail.tradeName && detail.tradeName !== detail.commonNameTh
+                  ? `${detail.tradeName} · `
+                  : ''}
+                <span className="font-serif italic">{detail.canonicalName}</span>
               </p>
             )}
           </div>
@@ -86,7 +109,7 @@ export function PlantDetailDrawer({
         {loading || !detail ? (
           <div className="grid gap-6 p-6 md:grid-cols-12">
             <div className="md:col-span-5 space-y-3">
-              <div className="aspect-[4/3] w-full animate-pulse rounded-md bg-[#EFE9DD]" />
+              <div className="aspect-[4/5] w-full animate-pulse rounded-xl bg-[#EFE9DD]" />
               <div className="h-10 w-full animate-pulse rounded-md bg-[#EFE9DD]" />
             </div>
             <div className="md:col-span-7 space-y-4">
@@ -180,17 +203,37 @@ export function PlantDetailDrawer({
                 >
                   {detail.commonNameTh}
                 </h2>
-                {detail.commonNameEn && (
-                  <p className="mt-0.5 text-sm text-[#57534E]">{detail.commonNameEn}</p>
+                <p className="mt-0.5 text-sm text-[#57534E]">
+                  {[
+                    detail.tradeName && detail.tradeName !== detail.commonNameTh
+                      ? `ชื่อตลาด: ${detail.tradeName}`
+                      : null,
+                    detail.commonNameEn && detail.commonNameEn !== detail.commonNameTh
+                      ? detail.commonNameEn
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') || (
+                    <span className="font-serif italic">{detail.canonicalName}</span>
+                  )}
+                </p>
+                {displayMarketAndNursery.length > 0 && (
+                  <p className="mt-1.5 text-xs text-[#14532D]">
+                    ชื่อในตลาดต้นไม้และร้านต้นไม้: {displayMarketAndNursery.slice(0, 6).join(' · ')}
+                  </p>
                 )}
-                {detail.thaiNames.length > 1 && (
+                {displayAliases.length > 0 && (
                   <p className="mt-1 text-xs text-[#6B655B]">
-                    ชื่อเรียกในไทย: {detail.thaiNames.slice(1).join(' · ')}
+                    ชื่อเรียกอื่นและคำค้นหา: {displayAliases.slice(0, 8).join(' · ')}
                   </p>
                 )}
               </div>
 
-              <p className="text-[15px] leading-relaxed text-[#292524]">{detail.summaryTh}</p>
+              {/* Highlighted Trait Summary (ลักษณะเด่น) */}
+              <div className="rounded-lg border border-[#E4DDD0] bg-white p-4 space-y-1">
+                <p className="text-xs font-semibold text-[#14532D]">ลักษณะเด่นและจุดน่าสนใจ</p>
+                <p className="text-[15px] leading-relaxed text-[#292524]">{detail.summaryTh}</p>
+              </div>
 
               {/* PictureThis / Planta Style Tab Switcher */}
               <div
@@ -230,12 +273,12 @@ export function PlantDetailDrawer({
               {activeTab === 'care' &&
                 (local ? (
                   <div className="space-y-6">
-                    {/* 4 Essential Care Blocks: Light, Water, Fertilizer, Soil */}
+                    {/* Essential Care Snapshot Strip */}
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div className="rounded-md border border-[#E4DDD0] bg-white p-3.5 space-y-1">
-                        <p className="text-xs font-medium text-[#6B655B]">แสงแดด</p>
+                        <p className="text-xs font-medium text-[#6B655B]">ความยากง่ายและแสงแดด</p>
                         <p className="text-sm font-semibold text-[#1C1917]">
-                          {LIGHT_LABELS[local.lightLevel]}
+                          {DIFFICULTY_LABELS[local.difficultyLevel]} · {LIGHT_LABELS[local.lightLevel]}
                         </p>
                         <p className="text-xs text-[#57534E]">
                           อุณหภูมิเหมาะสม{' '}
@@ -338,7 +381,7 @@ export function PlantDetailDrawer({
                     {/* Pests Section */}
                     <div className="space-y-3">
                       <h3 className="text-sm font-semibold text-[#1C1917]">
-                        แมลงศัตรูพืชที่ควรระวัง
+                        ศัตรูพืชและแมลงที่ควรระวัง
                       </h3>
                       {pestIssues.length === 0 ? (
                         <p className="rounded-md border border-[#E4DDD0] bg-white p-4 text-xs text-[#6B655B]">
@@ -376,17 +419,22 @@ export function PlantDetailDrawer({
                   </div>
                 ))}
 
-              {/* TAB 2: Deep Taxonomy & External Biodiversity References (Hidden from main view) */}
+              {/* TAB 2: Deep Taxonomy & External Biodiversity References */}
               {activeTab === 'taxonomy' && (
                 <div className="space-y-5">
-                  <div className="rounded-lg border border-[#E4DDD0] bg-white p-4">
+                  <div className="rounded-lg border border-[#E4DDD0] bg-white p-4 space-y-1.5">
                     <p className="text-xs text-[#6B655B]">ชื่อวิทยาศาสตร์</p>
-                    <p className="mt-0.5 font-serif text-base italic font-medium text-[#1C1917]">
+                    <p className="font-serif text-base italic font-medium text-[#1C1917]">
                       {detail.scientificName}
                     </p>
-                    <p className="mt-1 text-xs text-[#57534E]">
+                    <p className="text-xs text-[#57534E]">
                       วงศ์พฤกษศาสตร์: {detail.familyName}
                     </p>
+                    {detail.synonyms && detail.synonyms.length > 0 && (
+                      <p className="text-xs text-[#6B655B]">
+                        ชื่อพ้องทางพฤกษศาสตร์: {detail.synonyms.slice(0, 6).join(' · ')}
+                      </p>
+                    )}
                   </div>
 
                   {gbif && (
@@ -430,6 +478,19 @@ export function PlantDetailDrawer({
                       แหล่งอ้างอิงสากลและสถิติการพบ
                     </h3>
                     <div className="flex flex-col gap-2 text-xs">
+                      {detail.sourceUrl && detail.sourceName && (
+                        <a
+                          href={detail.sourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center justify-between rounded border border-[#14532D]/30 bg-white px-3.5 py-2.5 text-[#14532D] font-medium hover:bg-[#F3EFE7]"
+                        >
+                          <span>
+                            แหล่งข้อมูลยืนยันหลัก: {detail.sourceName} ({detail.sourceId})
+                          </span>
+                          <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                        </a>
+                      )}
                       {gbif && (
                         <a
                           href={gbif.gbifUrl}

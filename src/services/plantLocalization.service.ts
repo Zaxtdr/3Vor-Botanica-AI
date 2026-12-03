@@ -8,6 +8,7 @@ import {
   SEARCH_CURATION_SCHEMA,
   SEARCH_CURATION_SYSTEM_INSTRUCTION,
 } from '../prompts/plantLocalization.prompt.ts';
+import { buildThaiSearchText } from '../lib/plantText.ts';
 import type {
   DifficultyLevel,
   LightLevel,
@@ -207,9 +208,30 @@ export async function enrichAndCachePlantProfile(params: {
   galleryUrls: Array<{ url: string; source: string; attribution?: string }>;
   gbifKey?: number | null;
   inatId?: number | null;
+  sourceName?: string;
+  sourceUrl?: string;
+  sourceId?: string;
 }): Promise<PlantRecord> {
   const ai = getGeminiClient();
   const slug = slugifyCanonical(params.canonicalName);
+
+  const resolvedSourceName =
+    params.sourceName ||
+    (params.gbifKey ? 'GBIF' : params.inatId ? 'iNaturalist' : '');
+  const resolvedSourceId =
+    params.sourceId ||
+    (params.gbifKey ? String(params.gbifKey) : params.inatId ? String(params.inatId) : '');
+  const resolvedSourceUrl =
+    params.sourceUrl ||
+    (params.gbifKey
+      ? `https://www.gbif.org/species/${params.gbifKey}`
+      : params.inatId
+        ? `https://www.inaturalist.org/taxa/${params.inatId}`
+        : '');
+
+  if (!resolvedSourceName || !resolvedSourceUrl || !resolvedSourceId) {
+    throw new Error('Cannot cache unverified plant profile without external source provenance.');
+  }
 
   // Return existing cached DB record if present
   const [existing] = await db.select().from(plants).where(eq(plants.slug, slug)).limit(1);
@@ -248,10 +270,10 @@ export async function enrichAndCachePlantProfile(params: {
 
   if (ai) {
     try {
-      const prompt = `สร้างคู่มือการเลี้ยงดูต้นไม้ฉบับภาษาไทยสำหรับ:
+      const prompt = `สรุปข้อมูลการเลี้ยงดูต้นไม้ฉบับภาษาไทยจากข้อมูลจริงสำหรับ:
 - ชื่อวิทยาศาสตร์: ${params.scientificName}
 - วงศ์: ${params.familyName}
-- ชื่อไทยเดิม (ถ้ามี): ${params.rawCommonNameTh || 'ยังไม่มี กรุณาตั้งชื่อไทยที่เหมาะสมและคนไทยเข้าใจง่าย'}
+- ชื่อไทยในฐานข้อมูล (ถ้ามี): ${params.rawCommonNameTh || 'ไม่มี (ห้ามตั้งชื่อใหม่ ให้ใช้ชื่ออังกฤษหรือชื่อวิทยาศาสตร์)'}
 - ชื่อภาษาอังกฤษ: ${params.rawCommonNameEn || '-'}
 - ข้อมูลอ้างอิงเบื้องต้น: ${params.rawReferenceSummary || '-'}`;
 
@@ -271,12 +293,19 @@ export async function enrichAndCachePlantProfile(params: {
     }
   }
 
-  const fallbackNameTh = params.rawCommonNameTh || params.rawCommonNameEn || params.canonicalName;
-  const finalPayload: EnrichedPayload = enriched ?? {
+  const verifiedDisplayName = params.rawCommonNameTh || params.rawCommonNameEn || params.canonicalName;
+  const fallbackNameTh = verifiedDisplayName;
+  const finalPayload: EnrichedPayload = enriched
+    ? {
+        ...enriched,
+        // Never allow invented Thai common name if external source had no Thai name
+        commonNameTh: params.rawCommonNameTh || verifiedDisplayName,
+      }
+    : {
     commonNameTh: fallbackNameTh,
     commonNameEn: params.rawCommonNameEn || undefined,
     otherNamesTh: [],
-    descriptionTh: `พรรณไม้ ${fallbackNameTh} (${params.canonicalName}) ในวงศ์ ${params.familyName} เหมาะสำหรับปลูกประดับในสภาพอากาศร้อนชื้นของประเทศไทย`,
+    descriptionTh: `พรรณไม้ ${fallbackNameTh} (${params.canonicalName}) ในวงศ์ ${params.familyName} (อ้างอิง ${resolvedSourceName})`,
     category: 'foliage',
     difficultyLevel: 'moderate',
     lightLevel: 'bright_indirect',
@@ -316,6 +345,27 @@ export async function enrichAndCachePlantProfile(params: {
       ? `VB-GB-${params.gbifKey}`
       : `VB-TH-${Date.now().toString().slice(-4)}`;
 
+  const computedAliases = Array.from(
+    new Set(
+      [finalPayload.commonNameTh, ...(finalPayload.otherNamesTh || []), finalPayload.commonNameEn]
+        .filter((v): v is string => Boolean(v))
+    )
+  );
+  const computedSynonyms = Array.from(
+    new Set([params.canonicalName, params.scientificName].filter(Boolean))
+  );
+  const computedSearchText = buildThaiSearchText({
+    commonNameTh: finalPayload.commonNameTh,
+    commonNameEn: finalPayload.commonNameEn || params.rawCommonNameEn || null,
+    tradeName: finalPayload.commonNameTh,
+    scientificName: params.canonicalName,
+    familyName: params.familyName,
+    otherNamesTh: finalPayload.otherNamesTh || [],
+    aliases: computedAliases,
+    synonyms: computedSynonyms,
+    descriptionTh: finalPayload.descriptionTh,
+  });
+
   const [inserted] = await db
     .insert(plants)
     .values({
@@ -323,7 +373,11 @@ export async function enrichAndCachePlantProfile(params: {
       accessionCode,
       commonNameTh: finalPayload.commonNameTh,
       commonNameEn: finalPayload.commonNameEn || params.rawCommonNameEn || null,
-      otherNamesTh: finalPayload.otherNamesTh || [],
+      tradeName: params.rawCommonNameTh || null,
+      otherNamesTh: params.rawCommonNameTh ? [params.rawCommonNameTh] : [],
+      aliases: computedAliases,
+      synonyms: computedSynonyms,
+      searchText: computedSearchText,
       scientificName: params.canonicalName,
       familyName: params.familyName,
       category: normalizeCategory(finalPayload.category),
@@ -338,7 +392,10 @@ export async function enrichAndCachePlantProfile(params: {
       galleryUrls: params.galleryUrls,
       gbifKey: params.gbifKey ?? null,
       inatId: params.inatId ?? null,
-      sourceOrigin: 'ai_cached',
+      sourceName: resolvedSourceName,
+      sourceUrl: resolvedSourceUrl,
+      sourceId: resolvedSourceId,
+      sourceOrigin: 'verified_external',
       aiEnrichedAt: new Date(),
       isPublished: true,
     })

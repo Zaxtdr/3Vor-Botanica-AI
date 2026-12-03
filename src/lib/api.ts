@@ -7,6 +7,21 @@ export async function getAuthHeaders(): Promise<Record<string, string>> {
   return { Authorization: `Bearer ${token}` };
 }
 
+function sanitizeUiErrorMessage(raw: string | undefined, status: number): string {
+  const msg = (raw || '').trim();
+  const looksTechnical =
+    !msg ||
+    /(failed query|select\s+|order\s+by|from\s+"|where\s+"|pq:|drizzle|syntax\s+error|column\s+"|relation\s+")/i.test(
+      msg
+    );
+  if (looksTechnical) {
+    return status >= 500
+      ? 'ขออภัย ระบบขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้ง'
+      : 'ไม่พบข้อมูลที่ต้องการ กรุณาลองตรวจสอบคำค้นหาอีกครั้ง';
+  }
+  return msg;
+}
+
 export async function apiRequest<T>(
   path: string,
   options: RequestInit = {}
@@ -25,8 +40,7 @@ export async function apiRequest<T>(
 
   const payload = await response.json().catch(() => null);
   if (!response.ok || !payload?.success) {
-    const message =
-      payload?.error?.message || `เกิดข้อผิดพลาดในการเชื่อมต่อ (${response.status})`;
+    const message = sanitizeUiErrorMessage(payload?.error?.message, response.status);
     throw new Error(message);
   }
 

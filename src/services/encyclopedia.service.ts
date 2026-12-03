@@ -1,7 +1,12 @@
-import { and, asc, desc, eq, ilike, or } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { plantIssues, plants } from '../db/schema.ts';
+import { plantIssues, plants, thaiMarketIndex } from '../db/schema.ts';
 import { ensurePlantsSeeded } from '../db/seed.ts';
+import {
+  computeFuzzyTermScore,
+  normalizeThaiSearchToken,
+  stripThaiMarks,
+} from '../lib/plantText.ts';
 import type {
   EncyclopediaSearchItem,
   EncyclopediaSearchResponse,
@@ -33,9 +38,324 @@ import {
   type ResolvedMediaItem,
 } from './plantMedia.service.ts';
 
+const SIGNATURE_HOMEPAGE_SLUGS: string[] = [
+  'monstera-thai-constellation',
+  'ficus-lyrata',
+  'philodendron-billietiae',
+  'alocasia-frydek',
+  'anthurium-clarinervium',
+  'spathiphyllum-wallisii',
+  'epipremnum-aureum-marble',
+  'zamioculcas-zamiifolia',
+  'aglaonema-siam-aurora',
+  'calathea-orbifolia',
+  'philodendron-pink-princess',
+  'monstera-adansonii',
+  'alocasia-reginula',
+  'anthurium-crystallinum',
+  'ficus-elastica-tineke',
+  'dracaena-trifasciata',
+  'philodendron-gloriosum',
+  'alocasia-cuprea',
+  'caladium-bicolor-thai',
+  'peperomia-obtusifolia',
+  'dypsis-lutescens',
+  'anthurium-andraeanum',
+  'echeveria-elegans',
+  'haworthia-cooperi',
+  'gardenia-jasminoides',
+  'jasminum-sambac',
+  'hibiscus-rosa-sinensis',
+  'plumeria-rubra',
+  'epipremnum-pinnatum',
+  'astrophytum-asterias',
+];
+
+const SIGNATURE_RANK_BY_SLUG = new Map<string, number>(
+  SIGNATURE_HOMEPAGE_SLUGS.map((slug, idx) => [slug, SIGNATURE_HOMEPAGE_SLUGS.length - idx])
+);
+
+const THAI_BOTANICAL_SYNONYMS: Array<[RegExp, string]> = [
+  [/เดซี่|เดซี|daisy/i, 'Bellis'],
+  [/มอนสเตอร่า|มอนสเตอรา|ไทคอน|อัลโบ้|เดลิซิโอซา/i, 'Monstera'],
+  [/ฟิโล|ฟิลโล|ก้านส้ม|บิลลี่|เบอร์ลมาร์กซ์|หูช้าง/i, 'Philodendron'],
+  [/บอนสี|ชายชล|อิเหนา|ฮกหลง|เมืองเกาะเกร็ด/i, 'Caladium bicolor'],
+  [/อโลคาเซีย|อโรคาเซีย|แก้วหน้าม้า|ฟรายเด็ก|ดราก้อนสเกล/i, 'Alocasia'],
+  [/โคโลคาเซีย|บอนดำ|แบล็คเมจิก/i, 'Colocasia'],
+  [/เงินไหลมา|ออมเงิน|ออมทอง|ออมนาค/i, 'Syngonium podophyllum'],
+  [/อโกลนีมา|แก้วกาญจนา|บัลลังก์|รวยรายวัน|แสงเงินแสงทอง/i, 'Aglaonema'],
+  [/หน้าวัว/i, 'Anthurium'],
+  [/ลิ้นมังกร|ดาบพระอินทร์/i, 'Dracaena trifasciata'],
+  [/กวักมรกต|กวกมรกต/i, 'Zamioculcas zamiifolia'],
+  [/ยิมโน|ด่าง|lb2178|t-rex/i, 'Gymnocalycium mihanovichii'],
+  [/แอสโตร|วีไทป์|ซูเปอร์คาบูโตะ/i, 'Astrophytum asterias'],
+  [/แมมมิลลาเรีย|แมมขนแกะ|แมมนิ้วทอง/i, 'Mammillaria'],
+  [/ฮาโวเทีย|ม้าเวียน/i, 'Haworthia'],
+  [/กุหลาบหิน/i, 'Echeveria'],
+  [/ชวนชม|เพชรบ้านนา|ยักษ์ญี่ปุ่น/i, 'Adenium obesum'],
+  [/โป๊ยเซียน/i, 'Euphorbia milii'],
+  [/โกสน/i, 'Codiaeum variegatum'],
+  [/ชบา/i, 'Hibiscus rosa-sinensis'],
+  [/ลีลาวดี|ลั่นทม/i, 'Plumeria'],
+  [/เฟื่องฟ้า/i, 'Bougainvillea'],
+  [/พุดซ้อน|พุดพิชญา|พุดศุภโชค|พุดสุภโชค/i, 'Gardenia jasminoides'],
+  [/บัวหลวง|บัวฉัตร|สัตตบงกช/i, 'Nelumbo nucifera'],
+  [/บัวผัน|บัวฝรั่ง|มังคลอุบล/i, 'Nymphaea'],
+  [/กุหลาบ|มาโซระ|มิยาบิ|จูเลียต/i, 'Rosa'],
+  [/กล้วยไม้|ช้างกระ|แวนด้า|แคทลียา|ฟาแลน|รองเท้านารี|เอื้อง/i, 'Dendrobium'],
+  [/ยางอินเดีย/i, 'Ficus elastica'],
+  [/ไทรใบสัก|ไทใบสัก/i, 'Ficus lyrata'],
+  [/คล้า|แววมยุรา/i, 'Goeppertia'],
+  [/บีโกเนีย/i, 'Begonia'],
+  [/โฮย่า/i, 'Hoya'],
+  [/ชายผ้าสีดา|เฟิร์น/i, 'Platycerium'],
+  [/เดหลี|เดลี/i, 'Spathiphyllum'],
+  [/พลูด่าง|ราชินีหินอ่อน/i, 'Epipremnum aureum'],
+  [/เปปเปอร์โรเมีย/i, 'Peperomia'],
+  [/วาสนา/i, 'Dracaena'],
+  [/เสน่ห์จันทร์|ว่าน/i, 'Homalomena'],
+  [/โรสแมรี่/i, 'Salvia rosmarinus'],
+  [/ลาเวนเดอร์/i, 'Lavandula'],
+  [/สนหอม|หลิวหอม|หลิวทอง/i, 'Melaleuca'],
+  [/สนเกรวิลเลีย|เกรวิลเลีย|ซิลเวอร์โอ๊ก/i, 'Grevillea'],
+  [/สนฉัตร/i, 'Araucaria heterophylla'],
+  [/สนเลมอน|โกลด์เครสต์/i, 'Cupressus macrocarpa'],
+  [/สนบลู/i, 'Hesperocyparis arizonica'],
+  [/สนมังกร/i, 'Juniperus chinensis'],
+  [/ล่ำซำ|หูหนู/i, 'Diospyros buxifolia'],
+  [/หูกระจง|แผ่บารมี/i, 'Terminalia ivorensis'],
+  [/แคนา/i, 'Dolichandrone serrulata'],
+  [/ปีบ|กาสะลอง/i, 'Millingtonia hortensis'],
+  [/คุณนายตื่นสาย|แพรเซี่ยงไฮ้/i, 'Portulaca'],
+  [/ทองอุไร|เหลืองอุไร/i, 'Tecoma stans'],
+  [/พุดเศรษฐีสยาม|พุดกังหัน/i, 'Tabernaemontana pachysiphon'],
+  [/พุดน้ำบุศย์/i, 'Gardenia carinata'],
+  [/คริสติน่า/i, 'Syzygium myrtifolium'],
+  [/พยับหมอก/i, 'Plumbago auriculata'],
+  [/กระดุมทอง/i, 'Sphagneticola trilobata'],
+  [/หนวดปลาดุก/i, 'Ophiopogon japonicus'],
+  [/พวงคราม/i, 'Petrea volubilis'],
+  [/เล็บมือนาง/i, 'Combretum indicum'],
+  [/มังกรคาบแก้ว/i, 'Clerodendrum thomsoniae'],
+  [/ชมพูพันธุ์ทิพย์/i, 'Tabebuia rosea'],
+  [/เหลืองปรีดียาธร/i, 'Tabebuia aurea'],
+  [/แก้วเจ้าจอม/i, 'Guaiacum officinale'],
+  [/มะกอกโอลีฟ|โอลีฟ/i, 'Olea europaea'],
+  [/ปาล์มหางกระรอก/i, 'Wodyetia bifurcata'],
+  [/ปาล์มแชมเปญ/i, 'Hyophorbe lagenicaulis'],
+  [/หมากเหลือง/i, 'Chrysalidocarpus lutescens'],
+  [/จั๋ง/i, 'Rhapis excelsa'],
+  [/เข็ม/i, 'Ixora chinensis'],
+  [/รวยไม่เลิก/i, 'Ledebouria socialis'],
+  [/หนุมานนั่งแท่น/i, 'Jatropha podagrica'],
+  [/นางกวัก/i, 'Alocasia cucullata'],
+  [/เคราฤาษี|หนวดฤาษี/i, 'Tillandsia usneoides'],
+  [/แว่นแก้ว/i, 'Hydrocotyle umbellata'],
+];
+
+const FUZZY_QUERY_ALIASES: Array<[RegExp, string[]]> = [
+  [/เดซี่|เดซี|daisy/i, ['daisy', 'เดซี่', 'bellis', 'เยอบีร่า', 'เบญจมาศ', 'กระดุมทอง']],
+  [/มอนสเตอร|monstera/i, ['monstera', 'มอนสเตอร่า', 'พลูฉลุ']],
+  [/ฟิโล|philodendron/i, ['philodendron', 'ฟิโลเดนดรอน']],
+  [/อโลคา|อโรคา|alocasia/i, ['alocasia', 'อโลคาเซีย', 'บอนกระดาด', 'นางกวัก']],
+  [/fiddle|ไทรใบสัก/i, ['ficus lyrata', 'ไทรใบสัก', 'fiddle leaf fig']],
+  [/peace\s*lily|เดหลี/i, ['spathiphyllum', 'peace lily', 'เดหลี']],
+  [/pothos|พลูด่าง/i, ['epipremnum', 'pothos', 'พลูด่าง']],
+  [/zz\s*plant|กวักมรกต/i, ['zamioculcas', 'zz plant', 'กวักมรกต']],
+];
+
+function escapeLikePattern(raw: string): string {
+  return raw.replace(/[\\%_]/g, '\\$&');
+}
+
+function expandThaiQueryForExternalApis(q: string): string {
+  const trimmed = q.trim();
+  if (!trimmed) return '';
+  if (/^[a-z0-9\s.'-]+$/i.test(trimmed)) return trimmed;
+  for (const [pattern, scientific] of THAI_BOTANICAL_SYNONYMS) {
+    if (pattern.test(trimmed)) {
+      return scientific;
+    }
+  }
+  return trimmed;
+}
+
+interface FuzzyDirectoryEntry {
+  id: number;
+  slug: string;
+  category: string;
+  lightLevel: string;
+  waterNeed: string;
+  difficultyLevel: string;
+  petSafe: boolean;
+  isThaiMarket: boolean;
+  isFeatured: boolean;
+  thaiMarketRank: number;
+  hasImage: boolean;
+  terms: string[];
+}
+
+let fuzzyDirectoryCache: { entries: FuzzyDirectoryEntry[]; expiresAt: number } | null = null;
+const FUZZY_CACHE_TTL_MS = 10 * 60 * 1000;
+
+export function invalidateSearchDirectoryCache(): void {
+  fuzzyDirectoryCache = null;
+}
+
+async function getFuzzyDirectory(): Promise<FuzzyDirectoryEntry[]> {
+  if (fuzzyDirectoryCache && fuzzyDirectoryCache.expiresAt > Date.now()) {
+    return fuzzyDirectoryCache.entries;
+  }
+
+  const [plantRows, marketRows] = await Promise.all([
+    db
+      .select({
+        id: plants.id,
+        slug: plants.slug,
+        category: plants.category,
+        lightLevel: plants.lightLevel,
+        waterNeed: plants.waterNeed,
+        difficultyLevel: plants.difficultyLevel,
+        petSafe: plants.petSafe,
+        isThaiMarket: plants.isThaiMarket,
+        isFeatured: plants.isFeatured,
+        thaiMarketRank: plants.thaiMarketRank,
+        imageUrl: plants.imageUrl,
+        commonNameTh: plants.commonNameTh,
+        commonNameEn: plants.commonNameEn,
+        tradeName: plants.tradeName,
+        scientificName: plants.scientificName,
+        otherNamesTh: plants.otherNamesTh,
+        marketNames: plants.marketNames,
+        nurseryNames: plants.nurseryNames,
+        aliases: plants.aliases,
+        synonyms: plants.synonyms,
+      })
+      .from(plants)
+      .where(eq(plants.isPublished, true)),
+    db
+      .select({
+        plantId: thaiMarketIndex.plantId,
+        marketTerm: thaiMarketIndex.marketTerm,
+      })
+      .from(thaiMarketIndex),
+  ]);
+
+  const extraTermsByPlant = new Map<number, string[]>();
+  for (const m of marketRows) {
+    const list = extraTermsByPlant.get(m.plantId) ?? [];
+    list.push(m.marketTerm);
+    extraTermsByPlant.set(m.plantId, list);
+  }
+
+  const entries: FuzzyDirectoryEntry[] = plantRows.map((p) => {
+    const terms = Array.from(
+      new Set(
+        [
+          p.commonNameTh,
+          p.commonNameEn || '',
+          p.tradeName || '',
+          p.scientificName,
+          ...(p.otherNamesTh || []),
+          ...(p.marketNames || []),
+          ...(p.nurseryNames || []),
+          ...(p.aliases || []),
+          ...(p.synonyms || []).slice(0, 4),
+          ...(extraTermsByPlant.get(p.id) || []),
+        ]
+          .map((t) => t.trim())
+          .filter(Boolean)
+      )
+    );
+
+    return {
+      id: p.id,
+      slug: p.slug,
+      category: p.category,
+      lightLevel: p.lightLevel,
+      waterNeed: p.waterNeed,
+      difficultyLevel: p.difficultyLevel,
+      petSafe: p.petSafe,
+      isThaiMarket: p.isThaiMarket,
+      isFeatured: p.isFeatured,
+      thaiMarketRank: p.thaiMarketRank,
+      hasImage: Boolean(p.imageUrl),
+      terms,
+    };
+  });
+
+  fuzzyDirectoryCache = {
+    entries,
+    expiresAt: Date.now() + FUZZY_CACHE_TTL_MS,
+  };
+  return entries;
+}
+
+async function runFuzzyPlantLookup(
+  q: string,
+  filters: {
+    category?: string;
+    light?: string;
+    water?: string;
+    difficulty?: string;
+    petSafe?: boolean;
+    thaiMarketOnly?: boolean;
+  },
+  excludeIds: Set<number>,
+  maxResults: number
+): Promise<number[]> {
+  const trimmed = q.trim();
+  if (trimmed.length < 2) return [];
+
+  const directory = await getFuzzyDirectory();
+  const expandedQueries = [trimmed];
+  for (const [pat, extra] of FUZZY_QUERY_ALIASES) {
+    if (pat.test(trimmed)) {
+      expandedQueries.push(...extra);
+    }
+  }
+  const strippedMain = stripThaiMarks(trimmed);
+  if (strippedMain && !expandedQueries.includes(strippedMain)) {
+    expandedQueries.push(strippedMain);
+  }
+
+  const scored: Array<{ id: number; score: number }> = [];
+  for (const entry of directory) {
+    if (excludeIds.has(entry.id)) continue;
+    if (filters.category && filters.category !== 'all' && entry.category !== filters.category) continue;
+    if (filters.light && filters.light !== 'all' && entry.lightLevel !== filters.light) continue;
+    if (filters.water && filters.water !== 'all' && entry.waterNeed !== filters.water) continue;
+    if (filters.difficulty && filters.difficulty !== 'all' && entry.difficultyLevel !== filters.difficulty) continue;
+    if (filters.petSafe && !entry.petSafe) continue;
+    if (filters.thaiMarketOnly && !entry.isThaiMarket) continue;
+
+    let best = 0;
+    for (const term of entry.terms) {
+      for (const eqQuery of expandedQueries) {
+        const s = computeFuzzyTermScore(eqQuery, term);
+        if (s > best) best = s;
+        if (best >= 0.99) break;
+      }
+      if (best >= 0.99) break;
+    }
+
+    if (best >= 0.56) {
+      const rankBonus =
+        (entry.hasImage ? 0.04 : 0) +
+        (entry.isFeatured ? 0.03 : 0) +
+        (entry.isThaiMarket ? 0.02 : 0);
+      scored.push({ id: entry.id, score: best + rankBonus });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, maxResults).map((s) => s.id);
+}
+
 function normalizeBinomialKey(name: string): string {
   return name
     .replace(/[×✕]/g, ' ')
+    .replace(/['"].*?['"]/g, '')
     .trim()
     .toLowerCase()
     .split(/\s+/)
@@ -44,7 +364,12 @@ function normalizeBinomialKey(name: string): string {
 }
 
 function formatBinomialDisplay(name: string): string {
-  const parts = name.replace(/[×✕]/g, ' ').trim().split(/\s+/).slice(0, 2);
+  const parts = name
+    .replace(/[×✕]/g, ' ')
+    .replace(/['"].*?['"]/g, '')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2);
   if (parts.length === 0 || !parts[0]) return name.trim();
   const genus = parts[0].charAt(0).toUpperCase() + parts[0].slice(1).toLowerCase();
   const species = parts[1] ? parts[1].toLowerCase() : '';
@@ -64,6 +389,11 @@ function mapLocalPlantToSearchItem(plant: PlantRecord): EncyclopediaSearchItem {
     accessionCode: plant.accessionCode,
     commonNameTh: plant.commonNameTh,
     commonNameEn: plant.commonNameEn,
+    tradeName: plant.tradeName ?? null,
+    marketNames: plant.marketNames || [],
+    nurseryNames: plant.nurseryNames || [],
+    aliases: plant.aliases || [],
+    synonyms: plant.synonyms || [],
     scientificName: plant.scientificName,
     canonicalName: formatBinomialDisplay(plant.scientificName),
     familyName: plant.familyName,
@@ -76,7 +406,11 @@ function mapLocalPlantToSearchItem(plant: PlantRecord): EncyclopediaSearchItem {
     waterNeed: plant.waterNeed,
     difficultyLevel: plant.difficultyLevel,
     petSafe: plant.petSafe,
+    isThaiMarket: Boolean(plant.isThaiMarket),
     sources: ['local'],
+    sourceName: plant.sourceName,
+    sourceUrl: plant.sourceUrl,
+    sourceId: plant.sourceId,
     localPlant: plant,
   };
 }
@@ -86,120 +420,303 @@ export async function searchUnifiedEncyclopedia(params: {
   category?: string;
   light?: string;
   water?: string;
+  difficulty?: string;
   petSafe?: boolean;
+  thaiMarketOnly?: boolean;
   source?: 'all' | 'local' | 'external';
+  limit?: number;
+  offset?: number;
 }): Promise<EncyclopediaSearchResponse> {
   await ensurePlantsSeeded();
-  await upgradePlantShowcaseMedia();
 
   const q = (params.q || '').trim();
   const sourceMode = params.source || 'all';
+  const limit = Math.min(Math.max(Number(params.limit) || 30, 1), 60);
+  const offset = Math.max(Number(params.offset) || 0, 0);
+
   const hasLocalOnlyFilters =
     Boolean(params.category && params.category !== 'all') ||
     Boolean(params.light && params.light !== 'all') ||
     Boolean(params.water && params.water !== 'all') ||
-    Boolean(params.petSafe);
+    Boolean(params.difficulty && params.difficulty !== 'all') ||
+    Boolean(params.petSafe) ||
+    Boolean(params.thaiMarketOnly);
 
-  const isDefaultAllBrowse =
-    !q &&
-    (!params.category || params.category === 'all') &&
-    (!params.light || params.light === 'all') &&
-    (!params.water || params.water === 'all') &&
-    !params.petSafe;
+  const isDefaultAllBrowse = !q && !hasLocalOnlyFilters;
 
-  const isCategoryBrowse =
-    !q &&
-    Boolean(params.category && params.category !== 'all') &&
-    (!params.light || params.light === 'all') &&
-    (!params.water || params.water === 'all') &&
-    !params.petSafe;
+  // Trigger lightweight background showcase upgrade if needed (non-blocking if DB already hydrated)
+  upgradePlantShowcaseMedia(8).catch(() => {});
 
-  // 1. Query local Thai catalog (30 featured on "All", 30 per category, or filtered search)
-  let localRows: PlantRecord[] = [];
-  if (sourceMode !== 'external') {
-    const conditions = [eq(plants.isPublished, true)];
-    if (isDefaultAllBrowse) {
-      conditions.push(eq(plants.isFeatured, true));
-    }
-    if (params.category && params.category !== 'all') {
-      conditions.push(eq(plants.category, params.category));
-    }
-    if (params.light && params.light !== 'all') {
-      conditions.push(eq(plants.lightLevel, params.light));
-    }
-    if (params.water && params.water !== 'all') {
-      conditions.push(eq(plants.waterNeed, params.water));
-    }
-    if (params.petSafe) {
-      conditions.push(eq(plants.petSafe, true));
-    }
-    if (q) {
-      const pattern = `%${q}%`;
-      const cond = or(
-        ilike(plants.commonNameTh, pattern),
-        ilike(plants.commonNameEn, pattern),
-        ilike(plants.scientificName, pattern),
-        ilike(plants.familyName, pattern),
-        ilike(plants.descriptionTh, pattern)
-      );
-      if (cond) conditions.push(cond);
-    }
+  const baseConditions = [eq(plants.isPublished, true)];
+  if (params.category && params.category !== 'all') {
+    baseConditions.push(eq(plants.category, params.category));
+  }
+  if (params.light && params.light !== 'all') {
+    baseConditions.push(eq(plants.lightLevel, params.light));
+  }
+  if (params.water && params.water !== 'all') {
+    baseConditions.push(eq(plants.waterNeed, params.water));
+  }
+  if (params.difficulty && params.difficulty !== 'all') {
+    baseConditions.push(eq(plants.difficultyLevel, params.difficulty));
+  }
+  if (params.petSafe) {
+    baseConditions.push(eq(plants.petSafe, true));
+  }
+  if (params.thaiMarketOnly) {
+    baseConditions.push(eq(plants.isThaiMarket, true));
+  }
 
-    const rowLimit = isDefaultAllBrowse || isCategoryBrowse ? 30 : 60;
+  // Dedicated Thai Market Index lookup FIRST when searching
+  const marketPriorityByPlantId = new Map<number, number>();
+  if (q) {
+    const normQ = normalizeThaiSearchToken(q);
+    if (normQ) {
+      const escapedNormQ = escapeLikePattern(normQ);
+      const idxMatches = await db
+        .select({
+          plantId: thaiMarketIndex.plantId,
+          normalizedTerm: thaiMarketIndex.normalizedTerm,
+          priority: thaiMarketIndex.priority,
+        })
+        .from(thaiMarketIndex)
+        .where(ilike(thaiMarketIndex.normalizedTerm, `%${escapedNormQ}%`))
+        .orderBy(desc(thaiMarketIndex.priority))
+        .limit(200);
 
-    localRows = (await db
-      .select()
-      .from(plants)
-      .where(and(...conditions))
-      .orderBy(desc(plants.isFeatured), asc(plants.id))
-      .limit(rowLimit)) as PlantRecord[];
-
-    // On default "All Categories" browse, interleave across all 6 categories (5 each = 30)
-    if (isDefaultAllBrowse && localRows.length > 0) {
-      const catOrder = [
-        'variegated',
-        'foliage',
-        'air_purifying',
-        'auspicious',
-        'succulent',
-        'flowering',
-      ];
-      const buckets = new Map<string, PlantRecord[]>();
-      for (const c of catOrder) buckets.set(c, []);
-      for (const r of localRows) {
-        const list = buckets.get(r.category) ?? [];
-        list.push(r);
-        buckets.set(r.category, list);
+      for (const m of idxMatches) {
+        const exactBoost =
+          m.normalizedTerm === normQ
+            ? 5000
+            : m.normalizedTerm.startsWith(normQ)
+              ? 2000
+              : 0;
+        const score = m.priority + exactBoost;
+        const prev = marketPriorityByPlantId.get(m.plantId) ?? 0;
+        if (score > prev) marketPriorityByPlantId.set(m.plantId, score);
       }
-      const interleaved: PlantRecord[] = [];
-      for (let round = 0; round < 6; round++) {
-        for (const c of catOrder) {
-          const item = buckets.get(c)?.[round];
-          if (item) interleaved.push(item);
-        }
-      }
-      if (interleaved.length > 0) {
-        localRows = interleaved.slice(0, 30);
-      }
+    }
+
+    const tokens = q
+      .toLowerCase()
+      .split(/\s+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0)
+      .slice(0, 5);
+
+    const matchedIds = Array.from(marketPriorityByPlantId.keys());
+    const textTokenConds = tokens
+      .map((token) => {
+        const pattern = `%${escapeLikePattern(token)}%`;
+        return or(
+          ilike(plants.searchText, pattern),
+          ilike(plants.commonNameTh, pattern),
+          ilike(plants.tradeName, pattern),
+          ilike(plants.commonNameEn, pattern),
+          ilike(plants.scientificName, pattern),
+          ilike(plants.familyName, pattern),
+          ilike(plants.descriptionTh, pattern)
+        );
+      })
+      .filter((c): c is NonNullable<typeof c> => Boolean(c));
+
+    if (matchedIds.length > 0 && textTokenConds.length > 0) {
+      const combined = or(inArray(plants.id, matchedIds), and(...textTokenConds));
+      if (combined) baseConditions.push(combined);
+    } else if (matchedIds.length > 0) {
+      baseConditions.push(inArray(plants.id, matchedIds));
+    } else {
+      for (const c of textTokenConds) baseConditions.push(c);
     }
   }
 
-  const mergedByBinomial = new Map<string, EncyclopediaSearchItem>();
-  for (const row of localRows) {
-    const item = mapLocalPlantToSearchItem(row);
-    mergedByBinomial.set(normalizeBinomialKey(row.scientificName), item);
+  let localRows: PlantRecord[] = [];
+  let totalLocalCount = 0;
+
+  if (sourceMode !== 'external') {
+    const [countRow] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(plants)
+      .where(and(...baseConditions));
+    totalLocalCount = countRow?.count ?? 0;
+
+    if (isDefaultAllBrowse && offset === 0) {
+      // Homepage Default Showcase: Feature iconic ornamental houseplants first (PictureThis / Planta style)
+      const featuredRows = (await db
+        .select()
+        .from(plants)
+        .where(and(...baseConditions, eq(plants.isFeatured, true)))
+        .orderBy(desc(plants.thaiMarketRank), asc(plants.id))
+        .limit(80)) as PlantRecord[];
+
+      const signatureRows: PlantRecord[] = [];
+      const nonSignatureRows: PlantRecord[] = [];
+      for (const row of featuredRows) {
+        if (SIGNATURE_RANK_BY_SLUG.has(row.slug)) {
+          signatureRows.push(row);
+        } else {
+          nonSignatureRows.push(row);
+        }
+      }
+      signatureRows.sort(
+        (a, b) =>
+          (SIGNATURE_RANK_BY_SLUG.get(b.slug) ?? 0) -
+          (SIGNATURE_RANK_BY_SLUG.get(a.slug) ?? 0)
+      );
+
+      // Put the 8 primary hero signature plants right at the top, followed by remaining curated featured plants
+      const ordered = [...signatureRows, ...nonSignatureRows];
+      localRows = ordered.slice(0, limit);
+    } else if (isDefaultAllBrowse && offset >= 30) {
+      localRows = (await db
+        .select()
+        .from(plants)
+        .where(and(...baseConditions, eq(plants.isFeatured, false)))
+        .orderBy(
+          desc(plants.isThaiMarket),
+          desc(plants.thaiMarketRank),
+          sql`case when ${plants.imageUrl} is not null then 0 else 1 end`,
+          asc(plants.id)
+        )
+        .limit(limit)
+        .offset(Math.max(0, offset - 30))) as PlantRecord[];
+    } else if (q) {
+      const qExact = q.toLowerCase();
+      const qEscaped = escapeLikePattern(qExact);
+      const qLower = `%${qEscaped}%`;
+      const qPrefix = `${qEscaped}%`;
+      const matchedIdList = Array.from(marketPriorityByPlantId.keys());
+
+      const orderClauses = [
+        sql`case
+          when lower(${plants.commonNameTh}) = ${qExact} then 10
+          when lower(coalesce(${plants.tradeName}, '')) = ${qExact} then 9
+          when lower(${plants.commonNameTh}) like ${qPrefix} then 8
+          when lower(${plants.commonNameTh}) like ${qLower} then 7
+          when lower(coalesce(${plants.tradeName}, '')) like ${qLower} then 6
+          when lower(coalesce(${plants.commonNameEn}, '')) like ${qLower} or lower(${plants.scientificName}) like ${qLower} then 4
+          else 1
+        end desc`,
+        ...(matchedIdList.length > 0
+          ? [
+              sql`case when ${plants.id} in (${sql.join(
+                matchedIdList.map((id) => sql`${id}`),
+                sql`, `
+              )}) then 1 else 0 end desc`,
+            ]
+          : []),
+        desc(plants.isFeatured),
+        desc(plants.isThaiMarket),
+        desc(plants.thaiMarketRank),
+        sql`case when ${plants.imageUrl} is not null then 0 else 1 end`,
+        asc(plants.id),
+      ];
+
+      localRows = (await db
+        .select()
+        .from(plants)
+        .where(and(...baseConditions))
+        .orderBy(...orderClauses)
+        .limit(limit)
+        .offset(offset)) as PlantRecord[];
+
+      // Supplement with fast Thai/English/Scientific fuzzy matching on page 1 when exact matches are sparse
+      if (offset === 0 && localRows.length < 12) {
+        const alreadyIds = new Set(localRows.map((r) => r.id));
+        const fuzzyIds = await runFuzzyPlantLookup(
+          q,
+          {
+            category: params.category,
+            light: params.light,
+            water: params.water,
+            difficulty: params.difficulty,
+            petSafe: params.petSafe,
+            thaiMarketOnly: params.thaiMarketOnly,
+          },
+          alreadyIds,
+          Math.max(1, limit - localRows.length)
+        );
+        if (fuzzyIds.length > 0) {
+          const fuzzyRows = (await db
+            .select()
+            .from(plants)
+            .where(inArray(plants.id, fuzzyIds))) as PlantRecord[];
+          const fuzzyOrder = new Map(fuzzyIds.map((id, idx) => [id, idx]));
+          fuzzyRows.sort(
+            (a, b) => (fuzzyOrder.get(a.id) ?? 999) - (fuzzyOrder.get(b.id) ?? 999)
+          );
+          localRows = [...localRows, ...fuzzyRows].slice(0, limit);
+          totalLocalCount = Math.max(totalLocalCount, localRows.length);
+        }
+      }
+    } else {
+      // Filtered browse: Curated ornamental featured plants first, then Thai market plants
+      localRows = (await db
+        .select()
+        .from(plants)
+        .where(and(...baseConditions))
+        .orderBy(
+          desc(plants.isFeatured),
+          desc(plants.isThaiMarket),
+          desc(plants.thaiMarketRank),
+          sql`case when ${plants.imageUrl} is not null then 0 else 1 end`,
+          asc(plants.id)
+        )
+        .limit(limit)
+        .offset(offset)) as PlantRecord[];
+    }
+  }
+
+  // Hydrate missing images on-the-fly for visible results if needed
+  const rowsMissingImages = localRows.filter((r) => !r.imageUrl).slice(0, 6);
+  if (rowsMissingImages.length > 0) {
+    await Promise.allSettled(
+      rowsMissingImages.map(async (row) => {
+        const gallery = await resolveShowcaseGallery(row.scientificName);
+        const best = gallery[0];
+        if (!best) return;
+        row.imageUrl = best.url;
+        row.galleryUrls = gallery.slice(0, 6).map((g) => ({
+          url: g.url,
+          source: g.source,
+          attribution: g.attribution,
+        }));
+        await db
+          .update(plants)
+          .set({
+            imageUrl: row.imageUrl,
+            galleryUrls: row.galleryUrls,
+          })
+          .where(eq(plants.id, row.id));
+      })
+    );
+  }
+
+  // Note: allow distinct Thai cultivars (with unique slugs) to all appear in local results!
+  const items: EncyclopediaSearchItem[] = localRows.map(mapLocalPlantToSearchItem);
+  const localItemByBinomial = new Map<string, EncyclopediaSearchItem>();
+  for (const item of items) {
+    const key = normalizeBinomialKey(item.scientificName);
+    if (!localItemByBinomial.has(key)) {
+      localItemByBinomial.set(key, item);
+    }
   }
 
   let inatResults: INatSearchItem[] = [];
   let gbifResults: GbifSearchSpeciesItem[] = [];
 
-  // 2. For active text searches, query iNaturalist + GBIF, filter for ornamental/useful plants,
-  //    score showcase images (Wikipedia Lead -> Wikimedia Commons Featured -> HQ iNaturalist),
-  //    and translate all titles & descriptions into engaging Thai.
-  if (sourceMode !== 'local' && !hasLocalOnlyFilters && q.length >= 2) {
+  // Query iNaturalist + GBIF on page 1 when searching and either external-only or local matches are limited
+  const shouldFetchExternal =
+    offset === 0 &&
+    q.length >= 2 &&
+    !hasLocalOnlyFilters &&
+    (sourceMode === 'external' || (sourceMode === 'all' && items.length < 12));
+
+  if (shouldFetchExternal) {
+    const externalQuery = expandThaiQueryForExternalApis(q);
     const [inatRes, gbifRes] = await Promise.allSettled([
-      searchINatTaxa(q, 8),
-      searchGbifSpecies(q, 8),
+      searchINatTaxa(externalQuery, 8),
+      searchGbifSpecies(externalQuery, 8),
     ]);
 
     if (inatRes.status === 'fulfilled') inatResults = inatRes.value;
@@ -220,11 +737,13 @@ export async function searchUnifiedEncyclopedia(params: {
 
     for (const inat of inatResults) {
       const key = normalizeBinomialKey(inat.name);
-      if (mergedByBinomial.has(key)) {
-        const existing = mergedByBinomial.get(key)!;
-        existing.inatId = inat.id;
-        existing.observationsCount = inat.observationsCount;
-        if (!existing.sources.includes('inaturalist')) existing.sources.push('inaturalist');
+      const localMatch = localItemByBinomial.get(key);
+      if (localMatch && sourceMode !== 'external') {
+        localMatch.inatId = inat.id;
+        localMatch.observationsCount = inat.observationsCount;
+        if (!localMatch.sources.includes('inaturalist')) {
+          localMatch.sources.push('inaturalist');
+        }
         continue;
       }
       rawExternalMap.set(key, {
@@ -244,10 +763,12 @@ export async function searchUnifiedEncyclopedia(params: {
 
     for (const gbif of gbifResults) {
       const key = normalizeBinomialKey(gbif.canonicalName);
-      if (mergedByBinomial.has(key)) {
-        const existing = mergedByBinomial.get(key)!;
-        existing.gbifKey = gbif.usageKey;
-        if (!existing.sources.includes('gbif')) existing.sources.push('gbif');
+      const localMatch = localItemByBinomial.get(key);
+      if (localMatch && sourceMode !== 'external') {
+        localMatch.gbifKey = gbif.usageKey;
+        if (!localMatch.sources.includes('gbif')) {
+          localMatch.sources.push('gbif');
+        }
         continue;
       }
       const existingExt = rawExternalMap.get(key);
@@ -276,7 +797,6 @@ export async function searchUnifiedEncyclopedia(params: {
 
     const externalCandidates = Array.from(rawExternalMap.values()).slice(0, 8);
     if (externalCandidates.length > 0) {
-      // Run Gemini Thai lifestyle curation AND scored showcase image ranking in parallel
       const [curatedMap] = await Promise.all([
         curateAndTranslateSearchBatch(externalCandidates),
         Promise.allSettled(
@@ -288,9 +808,10 @@ export async function searchUnifiedEncyclopedia(params: {
               const inatScore = scoreMediaCandidate({
                 url: ext.inatPhotoUrl,
                 tier: 'inat_hq',
+                targetScientificName: ext.canonicalName,
                 attribution: 'iNaturalist',
               });
-              if (inatScore >= 45) {
+              if (inatScore >= 48) {
                 combined.push({
                   url: ext.inatPhotoUrl,
                   source: 'inaturalist',
@@ -312,23 +833,28 @@ export async function searchUnifiedEncyclopedia(params: {
         const key = normalizeBinomialKey(ext.canonicalName);
         const curated = curatedMap.get(key);
 
-        // Filter out non-ornamental / non-useful wild taxa for everyday Thai users
         if (curated && !curated.isOrnamentalOrUsefulForThaiUser) {
           continue;
         }
 
-        // Prefer entries that actually have showcase imagery (hide low-appeal photo-less GBIF stubs when curated)
-        mergedByBinomial.set(key, {
+        const extSourceName = ext.inatId ? 'iNaturalist' : 'GBIF';
+        const extSourceId = ext.inatId ? String(ext.inatId) : String(ext.gbifKey || ext.canonicalName);
+        const extSourceUrl = ext.inatId
+          ? `https://www.inaturalist.org/taxa/${ext.inatId}`
+          : `https://www.gbif.org/species/${ext.gbifKey}`;
+        const verifiedDisplayName =
+          ext.rawCommonNameTh || ext.rawCommonNameEn || ext.canonicalName;
+
+        items.push({
           id: ext.inatId ? `inat:${ext.inatId}` : `gbif:${ext.gbifKey}`,
           inatId: ext.inatId,
           gbifKey: ext.gbifKey,
           accessionCode: ext.inatId ? `iNat-${ext.inatId}` : `GBIF-${ext.gbifKey}`,
-          commonNameTh:
-            curated?.commonNameTh ||
-            ext.rawCommonNameTh ||
-            ext.rawCommonNameEn ||
-            ext.canonicalName,
-          commonNameEn: curated?.commonNameEn || ext.rawCommonNameEn,
+          commonNameTh: verifiedDisplayName,
+          commonNameEn: ext.rawCommonNameEn || curated?.commonNameEn || null,
+          tradeName: ext.rawCommonNameTh || null,
+          aliases: ext.rawCommonNameTh ? [ext.rawCommonNameTh] : [],
+          synonyms: [ext.canonicalName],
           scientificName: ext.scientificName,
           canonicalName: formatBinomialDisplay(ext.canonicalName),
           familyName: ext.familyName,
@@ -337,13 +863,16 @@ export async function searchUnifiedEncyclopedia(params: {
           fallbackUrls: ext.fallbackUrls,
           summaryTh:
             curated?.summaryTh ||
-            `พรรณไม้ประดับที่ช่วยเพิ่มความสดชื่นและมีชีวิตชีวาให้กับบ้านและสวนในเมืองไทย`,
+            `พรรณไม้ ${ext.canonicalName} ในวงศ์ ${ext.familyName} (อ้างอิงจาก ${extSourceName})`,
           category: curated?.category || 'foliage',
           lightLevel: curated?.lightLevel || 'bright_indirect',
           waterNeed: curated?.waterNeed || 'medium',
           difficultyLevel: curated?.difficultyLevel || 'moderate',
           petSafe: curated?.petSafe ?? false,
           sources: ext.sources,
+          sourceName: extSourceName,
+          sourceUrl: extSourceUrl,
+          sourceId: extSourceId,
           observationsCount: ext.observationsCount,
           localPlant: null,
         });
@@ -351,15 +880,15 @@ export async function searchUnifiedEncyclopedia(params: {
     }
   }
 
-  // Prioritize items with verified showcase photos first so the catalog grid looks inspiring immediately
-  const ordered = Array.from(mergedByBinomial.values()).sort((a, b) => {
-    const aHas = a.imageUrl ? 1 : 0;
-    const bHas = b.imageUrl ? 1 : 0;
-    return bHas - aHas;
-  });
+  const totalCount =
+    sourceMode === 'external' ? items.length : Math.max(totalLocalCount, items.length);
+  const hasMore =
+    sourceMode !== 'external' && offset + localRows.length < totalLocalCount;
 
   return {
-    items: ordered,
+    items,
+    totalCount,
+    hasMore,
     sourceCounts: {
       local: localRows.length,
       inaturalist: inatResults.length,
@@ -375,7 +904,6 @@ export async function getUnifiedTaxonDetail(params: {
   scientificName?: string;
 }): Promise<EncyclopediaTaxonDetail | null> {
   await ensurePlantsSeeded();
-  await upgradePlantShowcaseMedia();
 
   // 1. Check PostgreSQL cache first (curated & AI-enriched Thai records)
   let localPlant: PlantRecord | null = null;
@@ -470,13 +998,14 @@ export async function getUnifiedTaxonDetail(params: {
   if (localPlant?.imageUrl) {
     const isLocalAsset = localPlant.imageUrl.startsWith('/src/');
     const score = isLocalAsset
-      ? 105
+      ? 110
       : scoreMediaCandidate({
           url: localPlant.imageUrl,
           tier: localPlant.imageUrl.includes('wikimedia') ? 'wikipedia_lead' : 'inat_hq',
+          targetScientificName: canonicalName,
           attribution: '3Vor Botanica AI',
         });
-    if (score >= 45) {
+    if (score >= 48) {
       scoredGallery.push({
         url: localPlant.imageUrl,
         source: 'local',
@@ -499,9 +1028,10 @@ export async function getUnifiedTaxonDetail(params: {
     const s = scoreMediaCandidate({
       url: p.url,
       tier: 'inat_hq',
+      targetScientificName: canonicalName,
       attribution: p.attribution,
     });
-    if (s >= 45) {
+    if (s >= 48) {
       scoredGallery.push({
         url: p.url,
         source: 'inaturalist',
@@ -511,15 +1041,16 @@ export async function getUnifiedTaxonDetail(params: {
     }
   }
 
-  // Only add GBIF photos as fallback when higher-tier showcase photos are scarce (< 2)
+  // Use GBIF ONLY as fallback when higher-tier showcase photos are scarce (< 2)
   if (scoredGallery.length < 2) {
     for (const m of gbifDetail?.mediaUrls || []) {
       const s = scoreMediaCandidate({
         url: m.url,
         tier: 'gbif_fallback',
+        targetScientificName: canonicalName,
         attribution: m.attribution,
       });
-      if (s >= 30) {
+      if (s >= 20) {
         scoredGallery.push({
           url: m.url,
           source: 'gbif',
@@ -556,8 +1087,14 @@ export async function getUnifiedTaxonDetail(params: {
     inatDetail?.ancestors.find((a) => a.rank === 'family')?.name ||
     'Plantae';
 
-  // 4. Cache enriched Thai care profile in PostgreSQL when first viewed
-  if (!localPlant) {
+  // 4. Cache enriched Thai care profile in PostgreSQL when first viewed (verified external provenance required)
+  if (!localPlant && (gbifDetail?.usageKey || inatDetail?.id)) {
+    const srcName = gbifDetail?.usageKey ? 'GBIF' : 'iNaturalist';
+    const srcId = gbifDetail?.usageKey ? String(gbifDetail.usageKey) : String(inatDetail!.id);
+    const srcUrl = gbifDetail?.usageKey
+      ? gbifDetail.gbifUrl
+      : inatDetail!.inatUrl;
+
     localPlant = await enrichAndCachePlantProfile({
       canonicalName,
       scientificName: gbifDetail?.scientificName || canonicalName,
@@ -572,7 +1109,24 @@ export async function getUnifiedTaxonDetail(params: {
       galleryUrls: dedupGallery,
       gbifKey: gbifDetail?.usageKey ?? null,
       inatId: inatDetail?.id ?? null,
+      sourceName: srcName,
+      sourceUrl: srcUrl,
+      sourceId: srcId,
     });
+  } else if (localPlant && !localPlant.imageUrl && primaryImageUrl) {
+    await db
+      .update(plants)
+      .set({
+        imageUrl: primaryImageUrl,
+        galleryUrls: dedupGallery,
+      })
+      .where(eq(plants.id, localPlant.id));
+    localPlant.imageUrl = primaryImageUrl;
+    localPlant.galleryUrls = dedupGallery;
+  }
+
+  if (!localPlant) {
+    return null;
   }
 
   const sources: EncyclopediaSource[] = ['local'];
@@ -582,24 +1136,34 @@ export async function getUnifiedTaxonDetail(params: {
   const thaiNames = Array.from(
     new Set([
       localPlant.commonNameTh,
+      ...(localPlant.tradeName ? [localPlant.tradeName] : []),
       ...(localPlant.otherNamesTh || []),
+      ...(localPlant.aliases || []),
       ...(inatDetail?.preferredCommonNameTh ? [inatDetail.preferredCommonNameTh] : []),
       ...(gbifDetail?.vernacularNamesTh || []),
     ])
-  );
+  ).slice(0, 10);
 
   return {
     id: `local:${localPlant.slug}`,
     commonNameTh: localPlant.commonNameTh,
     commonNameEn: localPlant.commonNameEn,
+    tradeName: localPlant.tradeName ?? null,
+    marketNames: localPlant.marketNames || [],
+    nurseryNames: localPlant.nurseryNames || [],
+    aliases: localPlant.aliases || [],
+    synonyms: localPlant.synonyms || [],
     thaiNames,
-    scientificName: gbifDetail?.scientificName || localPlant.scientificName,
+    scientificName: localPlant.scientificName || gbifDetail?.scientificName || canonicalName,
     canonicalName,
     authorship: gbifDetail?.authorship || null,
     familyName: localPlant.familyName,
     rank: gbifDetail?.rank || inatDetail?.rank.toUpperCase() || 'SPECIES',
     summaryTh: localPlant.descriptionTh,
     sources,
+    sourceName: localPlant.sourceName || (gbifDetail ? 'GBIF' : 'iNaturalist'),
+    sourceUrl: localPlant.sourceUrl || gbifDetail?.gbifUrl || inatDetail?.inatUrl || '',
+    sourceId: localPlant.sourceId || String(gbifDetail?.usageKey || inatDetail?.id || ''),
     gallery: dedupGallery,
     localPlant,
     gbif: gbifDetail,

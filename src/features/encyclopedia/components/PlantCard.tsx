@@ -14,6 +14,22 @@ interface PlantCardProps {
 }
 
 export function PlantCard({ item, onSelect }: PlantCardProps) {
+  const primaryTitle = item.commonNameTh;
+  const distinctMarketName = (item.marketNames || []).find(
+    (m) => m.trim() && m.trim() !== primaryTitle.trim()
+  );
+  const candidateSub =
+    item.tradeName && item.tradeName.trim() !== primaryTitle.trim()
+      ? item.tradeName
+      : distinctMarketName
+        ? distinctMarketName
+        : item.commonNameEn && item.commonNameEn.trim() !== primaryTitle.trim()
+          ? item.commonNameEn
+          : item.canonicalName && item.canonicalName.trim() !== primaryTitle.trim()
+            ? item.canonicalName
+            : null;
+  const isScientificSub = Boolean(candidateSub && candidateSub === item.canonicalName);
+
   return (
     <article className="group flex flex-col overflow-hidden rounded-xl border border-[#E6DFD3] bg-white transition-all duration-200 hover:-translate-y-0.5 hover:border-[#C5BBA8] hover:shadow-md">
       <button
@@ -46,9 +62,20 @@ export function PlantCard({ item, onSelect }: PlantCardProps) {
               )}
             </p>
 
-            <h3 className="text-lg font-semibold leading-snug text-[#1C1917] group-hover:text-[#14532D] transition-colors">
-              {item.commonNameTh}
-            </h3>
+            <div>
+              <h3 className="text-lg font-semibold leading-snug text-[#1C1917] group-hover:text-[#14532D] transition-colors">
+                {primaryTitle}
+              </h3>
+              {candidateSub && (
+                <p
+                  className={`mt-0.5 truncate text-xs text-[#78716C] ${
+                    isScientificSub ? 'font-serif italic' : ''
+                  }`}
+                >
+                  {candidateSub}
+                </p>
+              )}
+            </div>
 
             <p className="line-clamp-2 text-[13.5px] leading-relaxed text-[#57534E]">
               {item.summaryTh}

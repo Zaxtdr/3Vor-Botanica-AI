@@ -34,7 +34,13 @@ export const plants = pgTable('plants', {
   accessionCode: text('accession_code').notNull(),
   commonNameTh: text('common_name_th').notNull(),
   commonNameEn: text('common_name_en'),
+  tradeName: text('trade_name'),
   otherNamesTh: jsonb('other_names_th').$type<string[]>().notNull().default([]),
+  marketNames: jsonb('market_names').$type<string[]>().notNull().default([]),
+  nurseryNames: jsonb('nursery_names').$type<string[]>().notNull().default([]),
+  aliases: jsonb('aliases').$type<string[]>().notNull().default([]),
+  synonyms: jsonb('synonyms').$type<string[]>().notNull().default([]),
+  searchText: text('search_text'),
   scientificName: text('scientific_name').notNull(),
   familyName: text('family_name').notNull(),
   category: text('category').notNull(),
@@ -42,6 +48,8 @@ export const plants = pgTable('plants', {
   lightLevel: text('light_level').notNull(),
   waterNeed: text('water_need').notNull(),
   petSafe: boolean('pet_safe').notNull().default(false),
+  isThaiMarket: boolean('is_thai_market').notNull().default(false),
+  thaiMarketRank: integer('thai_market_rank').notNull().default(0),
   descriptionTh: text('description_th').notNull(),
   careProfile: jsonb('care_profile').$type<PlantCareProfile>().notNull(),
   toxicityNote: text('toxicity_note'),
@@ -52,7 +60,10 @@ export const plants = pgTable('plants', {
     .default([]),
   gbifKey: integer('gbif_key'),
   inatId: integer('inat_id'),
-  sourceOrigin: text('source_origin').notNull().default('curated'),
+  sourceName: text('source_name').notNull().default('GBIF'),
+  sourceUrl: text('source_url').notNull().default(''),
+  sourceId: text('source_id').notNull().default(''),
+  sourceOrigin: text('source_origin').notNull().default('verified_external'),
   aiEnrichedAt: timestamp('ai_enriched_at'),
   isFeatured: boolean('is_featured').notNull().default(false),
   isPublished: boolean('is_published').notNull().default(true),
@@ -145,9 +156,29 @@ export const speciesCache = pgTable('species_cache', {
   fertilizer: text('fertilizer').notNull(),
   imageUrls: jsonb('image_urls').$type<string[]>().notNull().default([]),
   source: text('source').notNull().default('plantnet'),
+  sourceName: text('source_name').notNull().default('PlantNet'),
+  sourceUrl: text('source_url').notNull().default(''),
+  sourceId: text('source_id').notNull().default(''),
   hitCount: integer('hit_count').notNull().default(1),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const thaiMarketIndex = pgTable('thai_market_index', {
+  id: serial('id').primaryKey(),
+  plantId: integer('plant_id')
+    .references(() => plants.id, { onDelete: 'cascade' })
+    .notNull(),
+  scientificName: text('scientific_name').notNull(),
+  marketTerm: text('market_term').notNull(),
+  normalizedTerm: text('normalized_term').notNull(),
+  termType: text('term_type').notNull(),
+  marketSegment: text('market_segment').notNull().default('ornamental'),
+  priority: integer('priority').notNull().default(100),
+  sourceName: text('source_name').notNull().default('GBIF'),
+  sourceUrl: text('source_url').notNull().default(''),
+  sourceId: text('source_id').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow(),
 });
 
 // Drizzle Relations
@@ -161,6 +192,14 @@ export const usersRelations = relations(users, ({ many }) => ({
 export const plantsRelations = relations(plants, ({ many }) => ({
   issues: many(plantIssues),
   gardens: many(userGardens),
+  marketTerms: many(thaiMarketIndex),
+}));
+
+export const thaiMarketIndexRelations = relations(thaiMarketIndex, ({ one }) => ({
+  plant: one(plants, {
+    fields: [thaiMarketIndex.plantId],
+    references: [plants.id],
+  }),
 }));
 
 export const plantIssuesRelations = relations(plantIssues, ({ one }) => ({

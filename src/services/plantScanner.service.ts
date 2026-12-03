@@ -79,6 +79,9 @@ function plantRecordToCachePayload(
   fertilizer: string;
   imageUrls: string[];
   source: string;
+  sourceName: string;
+  sourceUrl: string;
+  sourceId: string;
 } {
   const cp = plant.careProfile;
   const normalizedScientific = normalizeBinomialName(plant.scientificName) || plant.scientificName;
@@ -117,7 +120,10 @@ function plantRecordToCachePayload(
     diseases,
     fertilizer: fertilizerText,
     imageUrls,
-    source: 'curated_catalog',
+    source: 'verified_external',
+    sourceName: plant.sourceName || 'GBIF',
+    sourceUrl: plant.sourceUrl || '',
+    sourceId: plant.sourceId || '',
   };
 }
 
@@ -131,24 +137,34 @@ export async function ensureSpeciesCacheWarmed(): Promise<void> {
   speciesWarmPromise = (async () => {
     try {
       await ensurePlantsSeeded();
-      const [existingCount] = await db
-        .select({ count: sql<number>`count(*)::int` })
+      const existingCacheRows = await db
+        .select({ scientificName: speciesCache.scientificName })
         .from(speciesCache);
-      const [plantCount] = await db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(plants)
-        .where(eq(plants.isPublished, true));
-
-      if ((existingCount?.count ?? 0) >= (plantCount?.count ?? 0) && (existingCount?.count ?? 0) > 0) {
-        return;
-      }
+      const cachedKeySet = new Set(
+        existingCacheRows.map((r) => r.scientificName.toLowerCase())
+      );
 
       const allPlants = await db
         .select()
         .from(plants)
         .where(eq(plants.isPublished, true));
-      const allIssues = await db.select().from(plantIssues);
 
+      const missingPlantsByBinomial = new Map<string, (typeof allPlants)[number]>();
+      for (const p of allPlants) {
+        const key = (
+          normalizeBinomialName(p.scientificName) || p.scientificName
+        ).toLowerCase();
+        if (!key || cachedKeySet.has(key) || missingPlantsByBinomial.has(key)) {
+          continue;
+        }
+        missingPlantsByBinomial.set(key, p);
+      }
+
+      if (missingPlantsByBinomial.size === 0) {
+        return;
+      }
+
+      const allIssues = await db.select().from(plantIssues);
       const issuesByPlant = new Map<number, typeof allIssues>();
       for (const issue of allIssues) {
         if (!issue.plantId) continue;
@@ -157,23 +173,18 @@ export async function ensureSpeciesCacheWarmed(): Promise<void> {
         issuesByPlant.set(issue.plantId, list);
       }
 
-      const valuesToInsert = [];
-      const seenBinomial = new Set<string>();
-      for (const p of allPlants) {
-        const mapped = plantRecordToCachePayload(
+      const valuesToInsert = Array.from(missingPlantsByBinomial.values()).map((p) =>
+        plantRecordToCachePayload(
           p as PlantRecord,
           (issuesByPlant.get(p.id) || []) as PlantRecord['issues']
-        );
-        const key = mapped.scientificName.toLowerCase();
-        if (seenBinomial.has(key)) continue;
-        seenBinomial.add(key);
-        valuesToInsert.push(mapped);
-      }
+        )
+      );
 
-      if (valuesToInsert.length > 0) {
+      const CACHE_CHUNK = 50;
+      for (let i = 0; i < valuesToInsert.length; i += CACHE_CHUNK) {
         await db
           .insert(speciesCache)
-          .values(valuesToInsert)
+          .values(valuesToInsert.slice(i, i + CACHE_CHUNK))
           .onConflictDoNothing({ target: speciesCache.scientificName });
       }
     } catch (err) {
@@ -260,6 +271,9 @@ async function upsertSpeciesCacheEntry(payload: {
   fertilizer: string;
   imageUrls: string[];
   source: string;
+  sourceName?: string;
+  sourceUrl?: string;
+  sourceId?: string;
 }): Promise<SpeciesCacheRow> {
   const normalized = normalizeBinomialName(payload.scientificName) || payload.scientificName.trim();
   const [saved] = await db
@@ -276,6 +290,9 @@ async function upsertSpeciesCacheEntry(payload: {
       fertilizer: payload.fertilizer,
       imageUrls: payload.imageUrls,
       source: payload.source,
+      sourceName: payload.sourceName || 'PlantNet',
+      sourceUrl: payload.sourceUrl || '',
+      sourceId: payload.sourceId || '',
       hitCount: 1,
     })
     .onConflictDoUpdate({

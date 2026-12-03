@@ -19,8 +19,10 @@ export function PlantVisual({
   category,
   className = '',
 }: PlantVisualProps) {
-  const candidates = [imageUrl, ...fallbackUrls].filter(
-    (u): u is string => Boolean(u && u.trim())
+  const candidates = Array.from(
+    new Set(
+      [imageUrl, ...fallbackUrls].filter((u): u is string => Boolean(u && u.trim()))
+    )
   );
   const candidatesKey = candidates.join('|');
 

@@ -50,6 +50,22 @@ function getTodayIso(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+const TECHNICAL_ERROR_REGEX =
+  /(failed query|select\s+|insert\s+|update\s+|delete\s+|order\s+by|group\s+by|from\s+"|where\s+"|pq:|drizzle|syntax\s+error|relation\s+"|column\s+"|econn|etimedout|enotfound|position\s+\d|params:)/i;
+
+function toSafeThaiErrorMessage(error: unknown, fallbackMessage: string): string {
+  if (!(error instanceof Error)) return fallbackMessage;
+  const msg = error.message.trim();
+  if (!msg) return fallbackMessage;
+  if (msg.includes('GEMINI_API_KEY')) {
+    return 'ระบบวิเคราะห์ภาพยังไม่ได้ตั้งค่าคีย์บริการ AI กรุณาติดต่อผู้ดูแลระบบ';
+  }
+  if (TECHNICAL_ERROR_REGEX.test(msg) || msg.includes('\n') || msg.length > 180) {
+    return fallbackMessage;
+  }
+  return fallbackMessage;
+}
+
 // Health check
 app.get('/api/v1/health', (_req, res) => {
   res.json({ success: true, data: { status: 'ok' } });
@@ -69,7 +85,10 @@ app.get('/api/v1/plants', async (req, res) => {
     const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
     const light = typeof req.query.light === 'string' ? req.query.light.trim() : '';
     const water = typeof req.query.water === 'string' ? req.query.water.trim() : '';
+    const difficulty = typeof req.query.difficulty === 'string' ? req.query.difficulty.trim() : '';
     const petSafe = req.query.petSafe === 'true';
+    const limit = Math.min(Math.max(Number(req.query.limit) || 60, 1), 120);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
 
     const conditions = [eq(plants.isPublished, true)];
     if (category && category !== 'all') {
@@ -81,13 +100,18 @@ app.get('/api/v1/plants', async (req, res) => {
     if (water && water !== 'all') {
       conditions.push(eq(plants.waterNeed, water));
     }
+    if (difficulty && difficulty !== 'all') {
+      conditions.push(eq(plants.difficultyLevel, difficulty));
+    }
     if (petSafe) {
       conditions.push(eq(plants.petSafe, true));
     }
     if (q) {
       const pattern = `%${q}%`;
       const searchCond = or(
+        ilike(plants.searchText, pattern),
         ilike(plants.commonNameTh, pattern),
+        ilike(plants.tradeName, pattern),
         ilike(plants.commonNameEn, pattern),
         ilike(plants.scientificName, pattern),
         ilike(plants.familyName, pattern),
@@ -100,16 +124,18 @@ app.get('/api/v1/plants', async (req, res) => {
       .select()
       .from(plants)
       .where(and(...conditions))
-      .orderBy(plants.id);
+      .orderBy(desc(plants.isFeatured), plants.id)
+      .limit(limit)
+      .offset(offset);
 
     res.json({
       success: true,
       data: rows,
-      meta: { total: rows.length },
+      meta: { total: rows.length, limit, offset },
     });
   } catch (error: unknown) {
     console.error('Failed to fetch plants:', error);
-    const message = error instanceof Error ? error.message : 'ไม่สามารถโหลดข้อมูลสารานุกรมได้';
+    const message = toSafeThaiErrorMessage(error, 'ไม่สามารถโหลดข้อมูลสารานุกรมได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง');
     res.status(500).json({ success: false, error: { code: 'DB_ERROR', message } });
   }
 });
@@ -143,7 +169,7 @@ app.get('/api/v1/plants/:slug', async (req, res) => {
     });
   } catch (error: unknown) {
     console.error('Failed to fetch plant detail:', error);
-    const message = error instanceof Error ? error.message : 'ไม่สามารถโหลดรายละเอียดพรรณไม้ได้';
+    const message = toSafeThaiErrorMessage(error, 'ไม่สามารถโหลดรายละเอียดพรรณไม้ได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง');
     return res.status(500).json({ success: false, error: { code: 'DB_ERROR', message } });
   }
 });
@@ -155,18 +181,26 @@ app.get('/api/v1/encyclopedia/search', async (req, res) => {
     const category = typeof req.query.category === 'string' ? req.query.category.trim() : 'all';
     const light = typeof req.query.light === 'string' ? req.query.light.trim() : 'all';
     const water = typeof req.query.water === 'string' ? req.query.water.trim() : 'all';
+    const difficulty = typeof req.query.difficulty === 'string' ? req.query.difficulty.trim() : 'all';
     const petSafe = req.query.petSafe === 'true';
+    const thaiMarketOnly = req.query.thaiMarketOnly === 'true';
     const sourceRaw = typeof req.query.source === 'string' ? req.query.source.trim() : 'all';
     const source =
       sourceRaw === 'local' || sourceRaw === 'external' ? sourceRaw : 'all';
+    const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 30;
+    const offset = typeof req.query.offset === 'string' ? Number(req.query.offset) : 0;
 
     const result = await searchUnifiedEncyclopedia({
       q,
       category,
       light,
       water,
+      difficulty,
       petSafe,
+      thaiMarketOnly,
       source,
+      limit,
+      offset,
     });
 
     return res.json({
@@ -175,8 +209,10 @@ app.get('/api/v1/encyclopedia/search', async (req, res) => {
     });
   } catch (error: unknown) {
     console.error('Unified encyclopedia search failed:', error);
-    const message =
-      error instanceof Error ? error.message : 'ไม่สามารถค้นหาข้อมูลสารานุกรมพืชได้';
+    const message = toSafeThaiErrorMessage(
+      error,
+      'ขออภัย ระบบค้นหาขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้ง'
+    );
     return res.status(500).json({ success: false, error: { code: 'ENCYCLOPEDIA_ERROR', message } });
   }
 });
@@ -221,8 +257,10 @@ app.get('/api/v1/encyclopedia/taxon', async (req, res) => {
     return res.json({ success: true, data: detail });
   } catch (error: unknown) {
     console.error('Unified taxon detail failed:', error);
-    const message =
-      error instanceof Error ? error.message : 'ไม่สามารถโหลดรายละเอียดพรรณไม้ได้';
+    const message = toSafeThaiErrorMessage(
+      error,
+      'ไม่สามารถโหลดรายละเอียดพรรณไม้ได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง'
+    );
     return res.status(500).json({ success: false, error: { code: 'ENCYCLOPEDIA_ERROR', message } });
   }
 });
@@ -285,10 +323,13 @@ app.post('/api/v1/ai/identify', optionalAuth, async (req: AuthRequest, res) => {
     });
   } catch (error: unknown) {
     console.error('AI identify error:', error);
-    const message =
-      error instanceof Error ? error.message : 'การวิเคราะห์ภาพล้มเหลว กรุณาลองใหม่อีกครั้ง';
-    const status = message.includes('GEMINI_API_KEY') ? 503 : 500;
-    return res.status(status).json({
+    const rawMsg = error instanceof Error ? error.message : '';
+    const isMissingKey = rawMsg.includes('GEMINI_API_KEY');
+    const message = toSafeThaiErrorMessage(
+      error,
+      'การวิเคราะห์ภาพขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้ง'
+    );
+    return res.status(isMissingKey ? 503 : 500).json({
       success: false,
       error: { code: 'AI_ERROR', message },
     });
@@ -779,8 +820,10 @@ app.post('/api/v1/ai/chats/:sessionId/messages', requireAuth, async (req: AuthRe
     return;
   } catch (error: unknown) {
     console.error('AI chat stream error:', error);
-    const message =
-      error instanceof Error ? error.message : 'ไม่สามารถเชื่อมต่อผู้ช่วย AI ได้ในขณะนี้';
+    const message = toSafeThaiErrorMessage(
+      error,
+      'ไม่สามารถเชื่อมต่อผู้ช่วยดูแลต้นไม้ได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง'
+    );
     if (!res.headersSent) {
       return res.status(500).json({ success: false, error: { code: 'AI_ERROR', message } });
     }

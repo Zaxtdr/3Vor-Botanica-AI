@@ -135,7 +135,7 @@ export async function generateMissingSpeciesThaiProfile(params: {
   const schema = {
     type: Type.OBJECT,
     properties: {
-      thaiName: { type: Type.STRING, description: 'ชื่อสามัญภาษาไทยที่นิยมใช้ในไทย หรือคำทับศัพท์ที่สละสลวย' },
+      thaiName: { type: Type.STRING, description: 'ชื่อสามัญภาษาไทยที่ปรากฏในฐานข้อมูล หรือใช้ชื่อวิทยาศาสตร์/ชื่ออังกฤษเดิมหากไม่มีชื่อไทย (ห้ามประดิษฐ์ชื่อใหม่)' },
       commonNameEn: { type: Type.STRING, description: 'ชื่อสามัญภาษาอังกฤษหลัก' },
       summaryTh: { type: Type.STRING, description: 'สรุปจุดเด่นและความน่าสนใจของพืช 1-2 ประโยคเป็นภาษาไทย' },
       keyTraitsTh: { type: Type.STRING, description: 'ลักษณะเด่นของใบ ดอก หรือทรงพุ่ม 1 ประโยค' },
@@ -194,12 +194,12 @@ export async function generateMissingSpeciesThaiProfile(params: {
   const hintFamily = params.familyName ? `วงศ์: ${params.familyName}` : '';
   const userNote = params.note ? `บริบทเพิ่มเติม: ${params.note}` : '';
 
-  const prompt = `สร้างข้อมูลพฤกษศาสตร์และคู่มือเลี้ยงดูสำหรับสภาพอากาศประเทศไทย (ตอบเป็นภาษาไทยทั้งหมดที่อ่านง่ายสำหรับคนรักต้นไม้):
+  const prompt = `สรุปข้อมูลพฤกษศาสตร์และคู่มือเลี้ยงดูสำหรับสภาพอากาศประเทศไทย (ตอบเป็นภาษาไทยสำหรับคำแนะนำการเลี้ยงดู โดยห้ามตั้งหรือประดิษฐ์ชื่อพืชใหม่):
 ชื่อวิทยาศาสตร์: ${params.scientificName}
 ${hintFamily}
 ${hintEn}
 ${userNote}
-ต้องระบุ: ชื่อไทย, สรุปสั้นๆ, คู่มือการดูแลครบ (แสง, น้ำ, ความชื้น, วัสดุปลูก, ปุ๋ย, ขยายพันธุ์, เคล็ดลับอากาศไทย), และโรค/แมลงที่พบบ่อย 2-3 รายการ`;
+หากไม่ทราบชื่อไทยแท้จริงของพืชนี้อย่างแน่ชัด ให้ใช้ชื่อวิทยาศาสตร์หรือชื่อภาษาอังกฤษในช่อง thaiName`;
 
   let lastError: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {

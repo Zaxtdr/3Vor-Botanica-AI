@@ -10,8 +10,12 @@ export interface CuratedPlantSeed {
   slug: string;
   accessionCode: string;
   commonNameTh: string;
-  commonNameEn: string;
+  commonNameEn: string | null;
+  tradeName?: string | null;
   otherNamesTh: string[];
+  aliases?: string[];
+  synonyms?: string[];
+  searchText?: string;
   scientificName: string;
   familyName: string;
   category: PlantCategory;
@@ -3003,3 +3007,31 @@ export const CURATED_180_PLANTS: CuratedPlantSeed[] = COMPACT_CATALOG.map((spec,
     issues: buildDefaultIssues(spec),
   };
 });
+
+import { buildThaiSearchText } from '../lib/plantText.ts';
+
+const ENRICHED_BASE_PLANTS: CuratedPlantSeed[] = CURATED_180_PLANTS.map((p) => {
+  const tradeName = p.otherNamesTh[0] || p.commonNameTh;
+  const aliases = Array.from(
+    new Set([p.commonNameTh, ...p.otherNamesTh, ...(p.commonNameEn ? [p.commonNameEn] : [])])
+  );
+  const synonyms = Array.from(
+    new Set([p.scientificName, p.familyName, ...(p.commonNameEn ? [p.commonNameEn] : [])])
+  );
+  return {
+    ...p,
+    tradeName,
+    aliases,
+    synonyms,
+    searchText: buildThaiSearchText({
+      ...p,
+      tradeName,
+      aliases,
+      synonyms,
+    }),
+  };
+});
+
+export const VERIFIED_BASE_SEEDS: CuratedPlantSeed[] = ENRICHED_BASE_PLANTS;
+
+
