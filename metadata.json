@@ -1,0 +1,6 @@
+{
+  "name": "3Vor Botanica AI",
+  "description": "แพลตฟอร์มสารานุกรมไม้ประดับไทย พร้อม AI วิเคราะห์ชนิดพืชจากภาพ และ AI ช่วยดูแลต้นไม้",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
