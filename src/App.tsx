@@ -197,7 +197,7 @@ function BotanicaShell() {
 
       <footer className="border-t border-[#E4DDD0] bg-[#FBF9F5] py-6">
         <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 text-xs text-[#6B655B] sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <span>3Vor Botanica AI · สารานุกรมไม้ประดับไทยและผู้ช่วยดูแลต้นไม้</span>
+          <span>3Vor Botanica AI TEST999 · สารานุกรมไม้ประดับไทยและผู้ช่วยดูแลต้นไม้</span>
           <span>ออกแบบเพื่อผู้รักต้นไม้ในสภาพอากาศเขตร้อน</span>
         </div>
       </footer>
