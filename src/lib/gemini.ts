@@ -11,7 +11,12 @@ import type {
   ScanMode,
 } from '../types/botanica.ts';
 
+import { PUBLIC_RELEASE_CONFIG } from './features.ts';
+
 function getGeminiClient(): GoogleGenAI {
+  if (!PUBLIC_RELEASE_CONFIG.aiScannerEnabled && !PUBLIC_RELEASE_CONFIG.aiPlantDoctorEnabled) {
+    throw new Error('FEATURE_COMING_SOON');
+  }
   if (!process.env.GEMINI_API_KEY) {
     throw new Error('GEMINI_API_KEY is not configured in server environment.');
   }

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { AiComingSoonView } from './components/AiComingSoonView';
 import { Navbar, type AppView } from './components/Navbar';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ScanView } from './features/ai-vision/ScanView';
@@ -8,6 +9,7 @@ import { PlantDetailDrawer } from './features/encyclopedia/PlantDetailDrawer';
 import { getPlantEncyclopediaDetail } from './features/encyclopedia/services/encyclopediaApi';
 import { AddGardenModal } from './features/my-garden/AddGardenModal';
 import { MyGardenView } from './features/my-garden/MyGardenView';
+import { PUBLIC_RELEASE_CONFIG } from './lib/features';
 import type {
   EncyclopediaSearchItem,
   EncyclopediaTaxonDetail,
@@ -31,6 +33,7 @@ function BotanicaShell() {
 
   const [pendingGardenContext, setPendingGardenContext] = useState<GardenItem | null>(null);
   const [pendingPlantPrompt, setPendingPlantPrompt] = useState<string | null>(null);
+  const [comingSoonPlantLabel, setComingSoonPlantLabel] = useState<string | null>(null);
 
   const handleSelectSearchItem = async (item: EncyclopediaSearchItem) => {
     setLoadingDetail(true);
@@ -112,6 +115,12 @@ function BotanicaShell() {
   };
 
   const handleAskAiAboutTaxon = async (commonNameTh: string, scientificName: string) => {
+    if (!PUBLIC_RELEASE_CONFIG.aiPlantDoctorEnabled) {
+      setSelectedDetail(null);
+      setComingSoonPlantLabel(`${commonNameTh} (${scientificName})`);
+      setActiveView('assistant');
+      return;
+    }
     if (!firebaseUser) {
       await signInWithGoogle();
     }
@@ -137,41 +146,61 @@ function BotanicaShell() {
   };
 
   const handleAskAiForGardenItem = (item: GardenItem) => {
+    if (!PUBLIC_RELEASE_CONFIG.aiPlantDoctorEnabled) {
+      const species = item.plant?.commonNameTh || item.customPlantName || '';
+      setComingSoonPlantLabel(species ? `${item.nickname} · ${species}` : item.nickname);
+      setActiveView('assistant');
+      return;
+    }
     setPendingPlantPrompt(null);
     setPendingGardenContext(item);
     setActiveView('assistant');
   };
 
+  const handleNavigate = (view: AppView) => {
+    setComingSoonPlantLabel(null);
+    setActiveView(view);
+  };
+
   return (
     <div className="min-h-screen flex flex-col bg-[#FBF9F5] text-[#1C1917] pb-16 md:pb-0">
-      <Navbar activeView={activeView} onNavigate={setActiveView} />
+      <Navbar activeView={activeView} onNavigate={handleNavigate} />
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 lg:py-10">
         {activeView === 'encyclopedia' && (
           <EncyclopediaView
-            onOpenScanner={() => setActiveView('scan')}
+            onOpenScanner={() => handleNavigate('scan')}
             onSelectSearchItem={(item) => {
               void handleSelectSearchItem(item);
             }}
           />
         )}
 
-        {activeView === 'scan' && (
-          <ScanView
-            onSelectPlant={(plant) => {
-              void handleSelectLocalPlant(plant);
-            }}
-            onInspectScientificName={(sci) => {
-              void handleInspectScientificName(sci);
-            }}
-            onAddMatchedPlant={(plant, customName) => {
-              void handleRequestAddPlant(plant, customName);
-            }}
-            onAskAiAboutTaxon={(commonNameTh, scientificName) => {
-              void handleAskAiAboutTaxon(commonNameTh, scientificName);
-            }}
-          />
-        )}
+        {activeView === 'scan' &&
+          (PUBLIC_RELEASE_CONFIG.aiScannerEnabled ? (
+            <ScanView
+              onSelectPlant={(plant) => {
+                void handleSelectLocalPlant(plant);
+              }}
+              onInspectScientificName={(sci) => {
+                void handleInspectScientificName(sci);
+              }}
+              onAddMatchedPlant={(plant, customName) => {
+                void handleRequestAddPlant(plant, customName);
+              }}
+              onAskAiAboutTaxon={(commonNameTh, scientificName) => {
+                void handleAskAiAboutTaxon(commonNameTh, scientificName);
+              }}
+            />
+          ) : (
+            <AiComingSoonView
+              feature="scanner"
+              onExploreEncyclopedia={() => handleNavigate('encyclopedia')}
+              onSwitchFeature={(target) =>
+                handleNavigate(target === 'scanner' ? 'scan' : 'assistant')
+              }
+            />
+          ))}
 
         {activeView === 'garden' && (
           <MyGardenView
@@ -183,21 +212,31 @@ function BotanicaShell() {
           />
         )}
 
-        {activeView === 'assistant' && (
-          <AssistantView
-            pendingGardenContext={pendingGardenContext}
-            pendingPlantPrompt={pendingPlantPrompt}
-            onClearPendingContext={() => {
-              setPendingGardenContext(null);
-              setPendingPlantPrompt(null);
-            }}
-          />
-        )}
+        {activeView === 'assistant' &&
+          (PUBLIC_RELEASE_CONFIG.aiPlantDoctorEnabled ? (
+            <AssistantView
+              pendingGardenContext={pendingGardenContext}
+              pendingPlantPrompt={pendingPlantPrompt}
+              onClearPendingContext={() => {
+                setPendingGardenContext(null);
+                setPendingPlantPrompt(null);
+              }}
+            />
+          ) : (
+            <AiComingSoonView
+              feature="doctor"
+              contextPlantLabel={comingSoonPlantLabel}
+              onExploreEncyclopedia={() => handleNavigate('encyclopedia')}
+              onSwitchFeature={(target) =>
+                handleNavigate(target === 'scanner' ? 'scan' : 'assistant')
+              }
+            />
+          ))}
       </main>
 
       <footer className="border-t border-[#E4DDD0] bg-[#FBF9F5] py-6">
         <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 text-xs text-[#6B655B] sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <span>3Vor Botanica AI TEST999 · สารานุกรมไม้ประดับไทยและผู้ช่วยดูแลต้นไม้</span>
+          <span>3Vor Botanica AI · สารานุกรมไม้ประดับไทยและคู่มือดูแลต้นไม้</span>
           <span>ออกแบบเพื่อผู้รักต้นไม้ในสภาพอากาศเขตร้อน</span>
         </div>
       </footer>

@@ -19,6 +19,7 @@ import {
   findCatalogPlantFallback,
   isTransientDbUnavailableError,
 } from './src/db/seed.ts';
+import { PUBLIC_RELEASE_CONFIG } from './src/lib/features.ts';
 import { streamCareAssistant } from './src/lib/gemini.ts';
 import { optionalAuth, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import {
@@ -60,8 +61,8 @@ function toSafeThaiErrorMessage(error: unknown, fallbackMessage: string): string
   if (!(error instanceof Error)) return fallbackMessage;
   const msg = error.message.trim();
   if (!msg) return fallbackMessage;
-  if (msg.includes('GEMINI_API_KEY')) {
-    return 'ระบบวิเคราะห์ภาพยังไม่ได้ตั้งค่าคีย์บริการ AI กรุณาติดต่อผู้ดูแลระบบ';
+  if (msg === 'FEATURE_COMING_SOON') {
+    return 'ฟีเจอร์นี้อยู่ระหว่างการพัฒนาและจะเปิดให้ใช้งานเร็วๆ นี้';
   }
   if (TECHNICAL_ERROR_REGEX.test(msg) || msg.includes('\n') || msg.length > 180) {
     return fallbackMessage;
@@ -282,6 +283,16 @@ const identifySchema = z.object({
 });
 
 app.post('/api/v1/ai/identify', optionalAuth, async (req: AuthRequest, res) => {
+  if (!PUBLIC_RELEASE_CONFIG.aiScannerEnabled) {
+    return res.status(200).json({
+      success: true,
+      data: {
+        comingSoon: true,
+        message: 'ฟีเจอร์สแกนและวิเคราะห์พันธุ์ไม้ด้วย AI อยู่ระหว่างการพัฒนาและจะเปิดให้ใช้งานเร็วๆ นี้',
+      },
+    });
+  }
+
   const parsed = identifySchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({
@@ -346,6 +357,9 @@ app.post('/api/v1/ai/identify', optionalAuth, async (req: AuthRequest, res) => {
 
 // AI Scan History for signed-in user
 app.get('/api/v1/ai/scans', requireAuth, async (req: AuthRequest, res) => {
+  if (!PUBLIC_RELEASE_CONFIG.aiScannerEnabled) {
+    return res.json({ success: true, data: [] });
+  }
   try {
     const scans = await getRecentUserScans(req.dbUser!.id, 8);
     return res.json({ success: true, data: scans });
@@ -364,6 +378,15 @@ const feedbackSchema = z.object({
 });
 
 app.post('/api/v1/ai/scans/:id/feedback', async (req, res) => {
+  if (!PUBLIC_RELEASE_CONFIG.aiScannerEnabled) {
+    return res.json({
+      success: true,
+      data: {
+        comingSoon: true,
+        message: 'ฟีเจอร์สแกนต้นไม้อยู่ระหว่างการพัฒนาและจะเปิดให้ใช้งานเร็วๆ นี้',
+      },
+    });
+  }
   const scanId = Number(req.params.id);
   const parsed = feedbackSchema.safeParse(req.body);
   if (!Number.isInteger(scanId) || !parsed.success) {
@@ -605,6 +628,9 @@ app.post('/api/v1/garden/:id/logs', requireAuth, async (req: AuthRequest, res) =
 
 // AI Chat Sessions
 app.get('/api/v1/ai/chats', requireAuth, async (req: AuthRequest, res) => {
+  if (!PUBLIC_RELEASE_CONFIG.aiPlantDoctorEnabled) {
+    return res.json({ success: true, data: [] });
+  }
   try {
     const sessions = await db
       .select()
@@ -628,6 +654,15 @@ const createChatSchema = z.object({
 });
 
 app.post('/api/v1/ai/chats', requireAuth, async (req: AuthRequest, res) => {
+  if (!PUBLIC_RELEASE_CONFIG.aiPlantDoctorEnabled) {
+    return res.json({
+      success: true,
+      data: {
+        comingSoon: true,
+        message: 'ฟีเจอร์หมอต้นไม้และผู้ช่วยดูแล AI อยู่ระหว่างการพัฒนาและจะเปิดให้ใช้งานเร็วๆ นี้',
+      },
+    });
+  }
   const parsed = createChatSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({
@@ -677,6 +712,9 @@ app.post('/api/v1/ai/chats', requireAuth, async (req: AuthRequest, res) => {
 });
 
 app.get('/api/v1/ai/chats/:sessionId/messages', requireAuth, async (req: AuthRequest, res) => {
+  if (!PUBLIC_RELEASE_CONFIG.aiPlantDoctorEnabled) {
+    return res.json({ success: true, data: [] });
+  }
   const sessionId = Number(req.params.sessionId);
   if (!Number.isInteger(sessionId)) {
     return res.status(400).json({
@@ -720,6 +758,15 @@ const sendMessageSchema = z.object({
 });
 
 app.post('/api/v1/ai/chats/:sessionId/messages', requireAuth, async (req: AuthRequest, res) => {
+  if (!PUBLIC_RELEASE_CONFIG.aiPlantDoctorEnabled) {
+    return res.json({
+      success: true,
+      data: {
+        comingSoon: true,
+        message: 'ฟีเจอร์หมอต้นไม้และผู้ช่วยดูแล AI อยู่ระหว่างการพัฒนาและจะเปิดให้ใช้งานเร็วๆ นี้',
+      },
+    });
+  }
   const sessionId = Number(req.params.sessionId);
   const parsed = sendMessageSchema.safeParse(req.body);
   if (!Number.isInteger(sessionId) || !parsed.success) {

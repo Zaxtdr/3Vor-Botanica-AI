@@ -18,7 +18,10 @@ import type {
   WaterNeed,
 } from '../types/botanica.ts';
 
+import { PUBLIC_RELEASE_CONFIG } from '../lib/features.ts';
+
 function getGeminiClient(): GoogleGenAI | null {
+  if (!PUBLIC_RELEASE_CONFIG.aiBackgroundEnrichmentEnabled) return null;
   if (!process.env.GEMINI_API_KEY) return null;
   return new GoogleGenAI({
     apiKey: process.env.GEMINI_API_KEY,
