@@ -14,7 +14,11 @@ import {
   plants,
   userGardens,
 } from './src/db/schema.ts';
-import { ensurePlantsSeeded } from './src/db/seed.ts';
+import {
+  ensurePlantsSeeded,
+  findCatalogPlantFallback,
+  isTransientDbUnavailableError,
+} from './src/db/seed.ts';
 import { streamCareAssistant } from './src/lib/gemini.ts';
 import { optionalAuth, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import {
@@ -22,7 +26,6 @@ import {
   searchUnifiedEncyclopedia,
 } from './src/services/encyclopedia.service.ts';
 import {
-  ensureSpeciesCacheWarmed,
   getRecentUserScans,
   runPlantVisionScan,
 } from './src/services/plantScanner.service.ts';
@@ -114,8 +117,7 @@ app.get('/api/v1/plants', async (req, res) => {
         ilike(plants.tradeName, pattern),
         ilike(plants.commonNameEn, pattern),
         ilike(plants.scientificName, pattern),
-        ilike(plants.familyName, pattern),
-        ilike(plants.descriptionTh, pattern)
+        ilike(plants.familyName, pattern)
       );
       if (searchCond) conditions.push(searchCond);
     }
@@ -168,7 +170,13 @@ app.get('/api/v1/plants/:slug', async (req, res) => {
       data: { ...plant, issues },
     });
   } catch (error: unknown) {
-    console.error('Failed to fetch plant detail:', error);
+    if (isTransientDbUnavailableError(error)) {
+      const fallback = findCatalogPlantFallback({ slug: req.params.slug });
+      if (fallback) {
+        return res.json({ success: true, data: fallback });
+      }
+    }
+    console.error('Failed to fetch plant detail:', error instanceof Error ? error.message : error);
     const message = toSafeThaiErrorMessage(error, 'ไม่สามารถโหลดรายละเอียดพรรณไม้ได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง');
     return res.status(500).json({ success: false, error: { code: 'DB_ERROR', message } });
   }
@@ -851,9 +859,6 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`3Vor Botanica AI server listening on http://localhost:${PORT}`);
-    ensureSpeciesCacheWarmed().catch((err) => {
-      console.warn('Background species_cache warmup failed:', err);
-    });
   });
 }
 

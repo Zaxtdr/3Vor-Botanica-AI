@@ -1,7 +1,13 @@
 import { and, asc, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { plantIssues, plants, thaiMarketIndex } from '../db/schema.ts';
-import { ensurePlantsSeeded } from '../db/seed.ts';
+import {
+  catalogSeedToPlantRecord,
+  ensurePlantsSeeded,
+  findCatalogPlantFallback,
+  isTransientDbUnavailableError,
+  loadVerifiedCatalog,
+} from '../db/seed.ts';
 import {
   computeFuzzyTermScore,
   normalizeThaiSearchToken,
@@ -34,7 +40,6 @@ import {
 import {
   resolveShowcaseGallery,
   scoreMediaCandidate,
-  upgradePlantShowcaseMedia,
   type ResolvedMediaItem,
 } from './plantMedia.service.ts';
 
@@ -415,6 +420,74 @@ function mapLocalPlantToSearchItem(plant: PlantRecord): EncyclopediaSearchItem {
   };
 }
 
+function searchVerifiedCatalogFallback(params: {
+  q: string;
+  category?: string;
+  light?: string;
+  water?: string;
+  difficulty?: string;
+  petSafe?: boolean;
+  thaiMarketOnly?: boolean;
+  limit: number;
+  offset: number;
+}): { rows: PlantRecord[]; totalCount: number } {
+  const catalog = loadVerifiedCatalog();
+  const qLower = params.q.trim().toLowerCase();
+  const tokens = qLower.split(/\s+/).filter(Boolean);
+  const isDefaultAllBrowse =
+    !qLower &&
+    (!params.category || params.category === 'all') &&
+    (!params.light || params.light === 'all') &&
+    (!params.water || params.water === 'all') &&
+    (!params.difficulty || params.difficulty === 'all') &&
+    !params.petSafe &&
+    !params.thaiMarketOnly;
+
+  const filtered = catalog
+    .map((seed, idx) => ({ seed, id: idx + 1 }))
+    .filter(({ seed }) => {
+      if (params.category && params.category !== 'all' && seed.category !== params.category) return false;
+      if (params.light && params.light !== 'all' && seed.lightLevel !== params.light) return false;
+      if (params.water && params.water !== 'all' && seed.waterNeed !== params.water) return false;
+      if (params.difficulty && params.difficulty !== 'all' && seed.difficultyLevel !== params.difficulty) return false;
+      if (params.petSafe && !seed.petSafe) return false;
+      if (params.thaiMarketOnly && !seed.isThaiMarket) return false;
+      if (tokens.length > 0) {
+        const hay = `${seed.commonNameTh} ${seed.commonNameEn || ''} ${seed.tradeName || ''} ${seed.scientificName} ${seed.familyName} ${(seed.otherNamesTh || []).join(' ')} ${(seed.marketNames || []).join(' ')} ${(seed.nurseryNames || []).join(' ')} ${(seed.aliases || []).join(' ')} ${seed.searchText || ''}`.toLowerCase();
+        if (!tokens.every((t) => hay.includes(t))) {
+          const score = computeFuzzyTermScore(qLower, `${seed.commonNameTh} ${seed.scientificName}`);
+          if (score < 0.6) return false;
+        }
+      }
+      return true;
+    });
+
+  filtered.sort((a, b) => {
+    if (isDefaultAllBrowse) {
+      const aSig = SIGNATURE_RANK_BY_SLUG.get(a.seed.slug) ?? 0;
+      const bSig = SIGNATURE_RANK_BY_SLUG.get(b.seed.slug) ?? 0;
+      if (aSig !== bSig) return bSig - aSig;
+    }
+    const aFeat = Boolean(a.seed.isFeatured);
+    const bFeat = Boolean(b.seed.isFeatured);
+    if (aFeat !== bFeat) return aFeat ? -1 : 1;
+    const aMarket = Boolean(a.seed.isThaiMarket);
+    const bMarket = Boolean(b.seed.isThaiMarket);
+    if (aMarket !== bMarket) return aMarket ? -1 : 1;
+    const aRank = a.seed.thaiMarketRank ?? 0;
+    const bRank = b.seed.thaiMarketRank ?? 0;
+    if (aRank !== bRank) return bRank - aRank;
+    return a.id - b.id;
+  });
+
+  return {
+    rows: filtered
+      .slice(params.offset, params.offset + params.limit)
+      .map(({ seed, id }) => catalogSeedToPlantRecord(seed, id)),
+    totalCount: filtered.length,
+  };
+}
+
 export async function searchUnifiedEncyclopedia(params: {
   q?: string;
   category?: string;
@@ -427,7 +500,10 @@ export async function searchUnifiedEncyclopedia(params: {
   limit?: number;
   offset?: number;
 }): Promise<EncyclopediaSearchResponse> {
-  await ensurePlantsSeeded();
+  const syncedNow = await ensurePlantsSeeded();
+  if (syncedNow) {
+    invalidateSearchDirectoryCache();
+  }
 
   const q = (params.q || '').trim();
   const sourceMode = params.source || 'all';
@@ -443,9 +519,6 @@ export async function searchUnifiedEncyclopedia(params: {
     Boolean(params.thaiMarketOnly);
 
   const isDefaultAllBrowse = !q && !hasLocalOnlyFilters;
-
-  // Trigger lightweight background showcase upgrade if needed (non-blocking if DB already hydrated)
-  upgradePlantShowcaseMedia(8).catch(() => {});
 
   const baseConditions = [eq(plants.isPublished, true)];
   if (params.category && params.category !== 'all') {
@@ -467,208 +540,226 @@ export async function searchUnifiedEncyclopedia(params: {
     baseConditions.push(eq(plants.isThaiMarket, true));
   }
 
-  // Dedicated Thai Market Index lookup FIRST when searching
-  const marketPriorityByPlantId = new Map<number, number>();
-  if (q) {
-    const normQ = normalizeThaiSearchToken(q);
-    if (normQ) {
-      const escapedNormQ = escapeLikePattern(normQ);
-      const idxMatches = await db
-        .select({
-          plantId: thaiMarketIndex.plantId,
-          normalizedTerm: thaiMarketIndex.normalizedTerm,
-          priority: thaiMarketIndex.priority,
-        })
-        .from(thaiMarketIndex)
-        .where(ilike(thaiMarketIndex.normalizedTerm, `%${escapedNormQ}%`))
-        .orderBy(desc(thaiMarketIndex.priority))
-        .limit(200);
-
-      for (const m of idxMatches) {
-        const exactBoost =
-          m.normalizedTerm === normQ
-            ? 5000
-            : m.normalizedTerm.startsWith(normQ)
-              ? 2000
-              : 0;
-        const score = m.priority + exactBoost;
-        const prev = marketPriorityByPlantId.get(m.plantId) ?? 0;
-        if (score > prev) marketPriorityByPlantId.set(m.plantId, score);
-      }
-    }
-
-    const tokens = q
-      .toLowerCase()
-      .split(/\s+/)
-      .map((t) => t.trim())
-      .filter((t) => t.length > 0)
-      .slice(0, 5);
-
-    const matchedIds = Array.from(marketPriorityByPlantId.keys());
-    const textTokenConds = tokens
-      .map((token) => {
-        const pattern = `%${escapeLikePattern(token)}%`;
-        return or(
-          ilike(plants.searchText, pattern),
-          ilike(plants.commonNameTh, pattern),
-          ilike(plants.tradeName, pattern),
-          ilike(plants.commonNameEn, pattern),
-          ilike(plants.scientificName, pattern),
-          ilike(plants.familyName, pattern),
-          ilike(plants.descriptionTh, pattern)
-        );
-      })
-      .filter((c): c is NonNullable<typeof c> => Boolean(c));
-
-    if (matchedIds.length > 0 && textTokenConds.length > 0) {
-      const combined = or(inArray(plants.id, matchedIds), and(...textTokenConds));
-      if (combined) baseConditions.push(combined);
-    } else if (matchedIds.length > 0) {
-      baseConditions.push(inArray(plants.id, matchedIds));
-    } else {
-      for (const c of textTokenConds) baseConditions.push(c);
-    }
-  }
-
   let localRows: PlantRecord[] = [];
   let totalLocalCount = 0;
+  let dbUnavailable = false;
 
   if (sourceMode !== 'external') {
-    const [countRow] = await db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(plants)
-      .where(and(...baseConditions));
-    totalLocalCount = countRow?.count ?? 0;
+    try {
+      // Dedicated Thai Market Index lookup FIRST when searching
+      const marketPriorityByPlantId = new Map<number, number>();
+      if (q) {
+        const normQ = normalizeThaiSearchToken(q);
+        if (normQ) {
+          const escapedNormQ = escapeLikePattern(normQ);
+          const idxMatches = await db
+            .select({
+              plantId: thaiMarketIndex.plantId,
+              normalizedTerm: thaiMarketIndex.normalizedTerm,
+              priority: thaiMarketIndex.priority,
+            })
+            .from(thaiMarketIndex)
+            .where(ilike(thaiMarketIndex.normalizedTerm, `%${escapedNormQ}%`))
+            .orderBy(desc(thaiMarketIndex.priority))
+            .limit(200);
 
-    if (isDefaultAllBrowse && offset === 0) {
-      // Homepage Default Showcase: Feature iconic ornamental houseplants first (PictureThis / Planta style)
-      const featuredRows = (await db
-        .select()
-        .from(plants)
-        .where(and(...baseConditions, eq(plants.isFeatured, true)))
-        .orderBy(desc(plants.thaiMarketRank), asc(plants.id))
-        .limit(80)) as PlantRecord[];
+          for (const m of idxMatches) {
+            const exactBoost =
+              m.normalizedTerm === normQ
+                ? 5000
+                : m.normalizedTerm.startsWith(normQ)
+                  ? 2000
+                  : 0;
+            const score = m.priority + exactBoost;
+            const prev = marketPriorityByPlantId.get(m.plantId) ?? 0;
+            if (score > prev) marketPriorityByPlantId.set(m.plantId, score);
+          }
+        }
 
-      const signatureRows: PlantRecord[] = [];
-      const nonSignatureRows: PlantRecord[] = [];
-      for (const row of featuredRows) {
-        if (SIGNATURE_RANK_BY_SLUG.has(row.slug)) {
-          signatureRows.push(row);
+        const tokens = q
+          .toLowerCase()
+          .split(/\s+/)
+          .map((t) => t.trim())
+          .filter((t) => t.length > 0)
+          .slice(0, 5);
+
+        const matchedIds = Array.from(marketPriorityByPlantId.keys());
+        const textTokenConds = tokens
+          .map((token) => {
+            const pattern = `%${escapeLikePattern(token)}%`;
+            return or(
+              ilike(plants.searchText, pattern),
+              ilike(plants.commonNameTh, pattern),
+              ilike(plants.tradeName, pattern),
+              ilike(plants.commonNameEn, pattern),
+              ilike(plants.scientificName, pattern),
+              ilike(plants.familyName, pattern)
+            );
+          })
+          .filter((c): c is NonNullable<typeof c> => Boolean(c));
+
+        if (matchedIds.length > 0 && textTokenConds.length > 0) {
+          const combined = or(inArray(plants.id, matchedIds), and(...textTokenConds));
+          if (combined) baseConditions.push(combined);
+        } else if (matchedIds.length > 0) {
+          baseConditions.push(inArray(plants.id, matchedIds));
         } else {
-          nonSignatureRows.push(row);
+          for (const c of textTokenConds) baseConditions.push(c);
         }
       }
-      signatureRows.sort(
-        (a, b) =>
-          (SIGNATURE_RANK_BY_SLUG.get(b.slug) ?? 0) -
-          (SIGNATURE_RANK_BY_SLUG.get(a.slug) ?? 0)
-      );
 
-      // Put the 8 primary hero signature plants right at the top, followed by remaining curated featured plants
-      const ordered = [...signatureRows, ...nonSignatureRows];
-      localRows = ordered.slice(0, limit);
-    } else if (isDefaultAllBrowse && offset >= 30) {
-      localRows = (await db
-        .select()
+      const [countRow] = await db
+        .select({ count: sql<number>`count(*)::int` })
         .from(plants)
-        .where(and(...baseConditions, eq(plants.isFeatured, false)))
-        .orderBy(
-          desc(plants.isThaiMarket),
-          desc(plants.thaiMarketRank),
-          sql`case when ${plants.imageUrl} is not null then 0 else 1 end`,
-          asc(plants.id)
-        )
-        .limit(limit)
-        .offset(Math.max(0, offset - 30))) as PlantRecord[];
-    } else if (q) {
-      const qExact = q.toLowerCase();
-      const qEscaped = escapeLikePattern(qExact);
-      const qLower = `%${qEscaped}%`;
-      const qPrefix = `${qEscaped}%`;
-      const matchedIdList = Array.from(marketPriorityByPlantId.keys());
+        .where(and(...baseConditions));
+      totalLocalCount = countRow?.count ?? 0;
 
-      const orderClauses = [
-        sql`case
-          when lower(${plants.commonNameTh}) = ${qExact} then 10
-          when lower(coalesce(${plants.tradeName}, '')) = ${qExact} then 9
-          when lower(${plants.commonNameTh}) like ${qPrefix} then 8
-          when lower(${plants.commonNameTh}) like ${qLower} then 7
-          when lower(coalesce(${plants.tradeName}, '')) like ${qLower} then 6
-          when lower(coalesce(${plants.commonNameEn}, '')) like ${qLower} or lower(${plants.scientificName}) like ${qLower} then 4
-          else 1
-        end desc`,
-        ...(matchedIdList.length > 0
-          ? [
-              sql`case when ${plants.id} in (${sql.join(
-                matchedIdList.map((id) => sql`${id}`),
-                sql`, `
-              )}) then 1 else 0 end desc`,
-            ]
-          : []),
-        desc(plants.isFeatured),
-        desc(plants.isThaiMarket),
-        desc(plants.thaiMarketRank),
-        sql`case when ${plants.imageUrl} is not null then 0 else 1 end`,
-        asc(plants.id),
-      ];
+      if (isDefaultAllBrowse && offset === 0) {
+        const featuredRows = (await db
+          .select()
+          .from(plants)
+          .where(and(...baseConditions, eq(plants.isFeatured, true)))
+          .orderBy(desc(plants.thaiMarketRank), asc(plants.id))
+          .limit(80)) as PlantRecord[];
 
-      localRows = (await db
-        .select()
-        .from(plants)
-        .where(and(...baseConditions))
-        .orderBy(...orderClauses)
-        .limit(limit)
-        .offset(offset)) as PlantRecord[];
-
-      // Supplement with fast Thai/English/Scientific fuzzy matching on page 1 when exact matches are sparse
-      if (offset === 0 && localRows.length < 12) {
-        const alreadyIds = new Set(localRows.map((r) => r.id));
-        const fuzzyIds = await runFuzzyPlantLookup(
-          q,
-          {
-            category: params.category,
-            light: params.light,
-            water: params.water,
-            difficulty: params.difficulty,
-            petSafe: params.petSafe,
-            thaiMarketOnly: params.thaiMarketOnly,
-          },
-          alreadyIds,
-          Math.max(1, limit - localRows.length)
+        const signatureRows: PlantRecord[] = [];
+        const nonSignatureRows: PlantRecord[] = [];
+        for (const row of featuredRows) {
+          if (SIGNATURE_RANK_BY_SLUG.has(row.slug)) {
+            signatureRows.push(row);
+          } else {
+            nonSignatureRows.push(row);
+          }
+        }
+        signatureRows.sort(
+          (a, b) =>
+            (SIGNATURE_RANK_BY_SLUG.get(b.slug) ?? 0) -
+            (SIGNATURE_RANK_BY_SLUG.get(a.slug) ?? 0)
         );
-        if (fuzzyIds.length > 0) {
-          const fuzzyRows = (await db
-            .select()
-            .from(plants)
-            .where(inArray(plants.id, fuzzyIds))) as PlantRecord[];
-          const fuzzyOrder = new Map(fuzzyIds.map((id, idx) => [id, idx]));
-          fuzzyRows.sort(
-            (a, b) => (fuzzyOrder.get(a.id) ?? 999) - (fuzzyOrder.get(b.id) ?? 999)
-          );
-          localRows = [...localRows, ...fuzzyRows].slice(0, limit);
-          totalLocalCount = Math.max(totalLocalCount, localRows.length);
-        }
-      }
-    } else {
-      // Filtered browse: Curated ornamental featured plants first, then Thai market plants
-      localRows = (await db
-        .select()
-        .from(plants)
-        .where(and(...baseConditions))
-        .orderBy(
+
+        const ordered = [...signatureRows, ...nonSignatureRows];
+        localRows = ordered.slice(0, limit);
+      } else if (isDefaultAllBrowse && offset >= 30) {
+        localRows = (await db
+          .select()
+          .from(plants)
+          .where(and(...baseConditions, eq(plants.isFeatured, false)))
+          .orderBy(
+            desc(plants.isThaiMarket),
+            desc(plants.thaiMarketRank),
+            sql`case when ${plants.imageUrl} is not null then 0 else 1 end`,
+            asc(plants.id)
+          )
+          .limit(limit)
+          .offset(Math.max(0, offset - 30))) as PlantRecord[];
+      } else if (q) {
+        const qExact = q.toLowerCase();
+        const qEscaped = escapeLikePattern(qExact);
+        const qLower = `%${qEscaped}%`;
+        const qPrefix = `${qEscaped}%`;
+        const matchedIdList = Array.from(marketPriorityByPlantId.keys());
+
+        const orderClauses = [
+          sql`case
+            when lower(${plants.commonNameTh}) = ${qExact} then 10
+            when lower(coalesce(${plants.tradeName}, '')) = ${qExact} then 9
+            when lower(${plants.commonNameTh}) like ${qPrefix} then 8
+            when lower(${plants.commonNameTh}) like ${qLower} then 7
+            when lower(coalesce(${plants.tradeName}, '')) like ${qLower} then 6
+            when lower(coalesce(${plants.commonNameEn}, '')) like ${qLower} or lower(${plants.scientificName}) like ${qLower} then 4
+            else 1
+          end desc`,
+          ...(matchedIdList.length > 0
+            ? [
+                sql`case when ${plants.id} in (${sql.join(
+                  matchedIdList.map((id) => sql`${id}`),
+                  sql`, `
+                )}) then 1 else 0 end desc`,
+              ]
+            : []),
           desc(plants.isFeatured),
           desc(plants.isThaiMarket),
           desc(plants.thaiMarketRank),
           sql`case when ${plants.imageUrl} is not null then 0 else 1 end`,
-          asc(plants.id)
-        )
-        .limit(limit)
-        .offset(offset)) as PlantRecord[];
+          asc(plants.id),
+        ];
+
+        localRows = (await db
+          .select()
+          .from(plants)
+          .where(and(...baseConditions))
+          .orderBy(...orderClauses)
+          .limit(limit)
+          .offset(offset)) as PlantRecord[];
+
+        if (offset === 0 && localRows.length < 12) {
+          const alreadyIds = new Set(localRows.map((r) => r.id));
+          const fuzzyIds = await runFuzzyPlantLookup(
+            q,
+            {
+              category: params.category,
+              light: params.light,
+              water: params.water,
+              difficulty: params.difficulty,
+              petSafe: params.petSafe,
+              thaiMarketOnly: params.thaiMarketOnly,
+            },
+            alreadyIds,
+            Math.max(1, limit - localRows.length)
+          );
+          if (fuzzyIds.length > 0) {
+            const fuzzyRows = (await db
+              .select()
+              .from(plants)
+              .where(inArray(plants.id, fuzzyIds))) as PlantRecord[];
+            const fuzzyOrder = new Map(fuzzyIds.map((id, idx) => [id, idx]));
+            fuzzyRows.sort(
+              (a, b) => (fuzzyOrder.get(a.id) ?? 999) - (fuzzyOrder.get(b.id) ?? 999)
+            );
+            localRows = [...localRows, ...fuzzyRows].slice(0, limit);
+            totalLocalCount = Math.max(totalLocalCount, localRows.length);
+          }
+        }
+      } else {
+        localRows = (await db
+          .select()
+          .from(plants)
+          .where(and(...baseConditions))
+          .orderBy(
+            desc(plants.isFeatured),
+            desc(plants.isThaiMarket),
+            desc(plants.thaiMarketRank),
+            sql`case when ${plants.imageUrl} is not null then 0 else 1 end`,
+            asc(plants.id)
+          )
+          .limit(limit)
+          .offset(offset)) as PlantRecord[];
+      }
+    } catch (error) {
+      if (isTransientDbUnavailableError(error)) {
+        dbUnavailable = true;
+        console.warn('[Encyclopedia Search] Database temporarily unavailable; serving verified catalog snapshot.');
+        const fallback = searchVerifiedCatalogFallback({
+          q,
+          category: params.category,
+          light: params.light,
+          water: params.water,
+          difficulty: params.difficulty,
+          petSafe: params.petSafe,
+          thaiMarketOnly: params.thaiMarketOnly,
+          limit,
+          offset,
+        });
+        localRows = fallback.rows;
+        totalLocalCount = fallback.totalCount;
+      } else {
+        throw new Error('Database query failed. Please try again later.', { cause: error });
+      }
     }
   }
 
-  // Hydrate missing images on-the-fly for visible results if needed
-  const rowsMissingImages = localRows.filter((r) => !r.imageUrl).slice(0, 6);
+  // Hydrate missing images on-the-fly for visible results if needed (only when DB is reachable)
+  const rowsMissingImages = dbUnavailable ? [] : localRows.filter((r) => !r.imageUrl).slice(0, 6);
   if (rowsMissingImages.length > 0) {
     await Promise.allSettled(
       rowsMissingImages.map(async (row) => {
@@ -687,7 +778,8 @@ export async function searchUnifiedEncyclopedia(params: {
             imageUrl: row.imageUrl,
             galleryUrls: row.galleryUrls,
           })
-          .where(eq(plants.id, row.id));
+          .where(eq(plants.id, row.id))
+          .catch(() => {});
       })
     );
   }
@@ -905,34 +997,48 @@ export async function getUnifiedTaxonDetail(params: {
 }): Promise<EncyclopediaTaxonDetail | null> {
   await ensurePlantsSeeded();
 
-  // 1. Check PostgreSQL cache first (curated & AI-enriched Thai records)
+  // 1. Check PostgreSQL cache first with graceful fallback to verified catalog snapshot during Cloud SQL cold start
   let localPlant: PlantRecord | null = null;
-  if (params.slug) {
-    const [found] = await db
-      .select()
-      .from(plants)
-      .where(eq(plants.slug, params.slug))
-      .limit(1);
-    if (found) {
-      const issues = await db
+  let dbUnavailable = false;
+  try {
+    if (params.slug) {
+      const [found] = await db
         .select()
-        .from(plantIssues)
-        .where(eq(plantIssues.plantId, found.id));
-      localPlant = { ...(found as PlantRecord), issues: issues as PlantRecord['issues'] };
+        .from(plants)
+        .where(eq(plants.slug, params.slug))
+        .limit(1);
+      if (found) {
+        const issues = await db
+          .select()
+          .from(plantIssues)
+          .where(eq(plantIssues.plantId, found.id));
+        localPlant = { ...(found as PlantRecord), issues: issues as PlantRecord['issues'] };
+      }
+    } else if (params.scientificName) {
+      const binomial = normalizeBinomialKey(params.scientificName);
+      const [found] = await db
+        .select()
+        .from(plants)
+        .where(ilike(plants.scientificName, `%${escapeLikePattern(binomial)}%`))
+        .limit(1);
+      if (found) {
+        const issues = await db
+          .select()
+          .from(plantIssues)
+          .where(eq(plantIssues.plantId, found.id));
+        localPlant = { ...(found as PlantRecord), issues: issues as PlantRecord['issues'] };
+      }
     }
-  } else if (params.scientificName) {
-    const binomial = normalizeBinomialKey(params.scientificName);
-    const [found] = await db
-      .select()
-      .from(plants)
-      .where(ilike(plants.scientificName, `%${binomial}%`))
-      .limit(1);
-    if (found) {
-      const issues = await db
-        .select()
-        .from(plantIssues)
-        .where(eq(plantIssues.plantId, found.id));
-      localPlant = { ...(found as PlantRecord), issues: issues as PlantRecord['issues'] };
+  } catch (error) {
+    if (isTransientDbUnavailableError(error)) {
+      dbUnavailable = true;
+      console.warn('[Taxon Detail] Database temporarily unavailable; serving verified catalog snapshot.');
+      localPlant = findCatalogPlantFallback({
+        slug: params.slug,
+        scientificName: params.scientificName,
+      });
+    } else {
+      throw new Error('Database query failed. Please try again later.', { cause: error });
     }
   }
 
@@ -1087,40 +1193,46 @@ export async function getUnifiedTaxonDetail(params: {
     inatDetail?.ancestors.find((a) => a.rank === 'family')?.name ||
     'Plantae';
 
-  // 4. Cache enriched Thai care profile in PostgreSQL when first viewed (verified external provenance required)
-  if (!localPlant && (gbifDetail?.usageKey || inatDetail?.id)) {
+  // 4. Cache enriched Thai care profile in PostgreSQL when first viewed (strictly valid Plantae binomials, when DB reachable)
+  const isValidBinomial = /^[A-Z][a-z]+(\s+[×x]?\s*[a-z-]+)+$/i.test(canonicalName.trim());
+  if (!dbUnavailable && !localPlant && isValidBinomial && (gbifDetail?.usageKey || inatDetail?.id)) {
     const srcName = gbifDetail?.usageKey ? 'GBIF' : 'iNaturalist';
     const srcId = gbifDetail?.usageKey ? String(gbifDetail.usageKey) : String(inatDetail!.id);
     const srcUrl = gbifDetail?.usageKey
       ? gbifDetail.gbifUrl
       : inatDetail!.inatUrl;
 
-    localPlant = await enrichAndCachePlantProfile({
-      canonicalName,
-      scientificName: gbifDetail?.scientificName || canonicalName,
-      familyName,
-      rawCommonNameTh:
-        inatDetail?.preferredCommonNameTh || gbifDetail?.vernacularNamesTh[0] || null,
-      rawCommonNameEn:
-        inatDetail?.englishCommonName || gbifDetail?.vernacularNamesEn[0] || null,
-      rawReferenceSummary:
-        inatDetail?.wikipediaSummary || gbifDetail?.descriptions[0] || null,
-      imageUrl: primaryImageUrl,
-      galleryUrls: dedupGallery,
-      gbifKey: gbifDetail?.usageKey ?? null,
-      inatId: inatDetail?.id ?? null,
-      sourceName: srcName,
-      sourceUrl: srcUrl,
-      sourceId: srcId,
-    });
-  } else if (localPlant && !localPlant.imageUrl && primaryImageUrl) {
+    try {
+      localPlant = await enrichAndCachePlantProfile({
+        canonicalName,
+        scientificName: gbifDetail?.scientificName || canonicalName,
+        familyName,
+        rawCommonNameTh:
+          inatDetail?.preferredCommonNameTh || gbifDetail?.vernacularNamesTh[0] || null,
+        rawCommonNameEn:
+          inatDetail?.englishCommonName || gbifDetail?.vernacularNamesEn[0] || null,
+        rawReferenceSummary:
+          inatDetail?.wikipediaSummary || gbifDetail?.descriptions[0] || null,
+        imageUrl: primaryImageUrl,
+        galleryUrls: dedupGallery,
+        gbifKey: gbifDetail?.usageKey ?? null,
+        inatId: inatDetail?.id ?? null,
+        sourceName: srcName,
+        sourceUrl: srcUrl,
+        sourceId: srcId,
+      });
+    } catch (cacheErr) {
+      console.warn('[Taxon Detail] Skipping DB cache write:', cacheErr instanceof Error ? cacheErr.message : cacheErr);
+    }
+  } else if (!dbUnavailable && localPlant && !localPlant.imageUrl && primaryImageUrl) {
     await db
       .update(plants)
       .set({
         imageUrl: primaryImageUrl,
         galleryUrls: dedupGallery,
       })
-      .where(eq(plants.id, localPlant.id));
+      .where(eq(plants.id, localPlant.id))
+      .catch(() => {});
     localPlant.imageUrl = primaryImageUrl;
     localPlant.galleryUrls = dedupGallery;
   }
